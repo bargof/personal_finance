@@ -258,8 +258,9 @@ def _retiro_simulado(mes: date, hoy: date, final: date) -> None:
     El fondo de ahorro en el mes: su aportación y el retiro que se simula.
 
     Sólo existe en el plan. La aportación del mes entra al fondo el día
-    que toca y no es dinero para pagar; el retiro suma a lo que entra ese
-    mes, el día 30. Se pide antes del 22; pasado, el campo se bloquea.
+    que toca y no es dinero para pagar, pero sí cuenta para el retiro de
+    ese mes, que entra el mismo día 30 y suma a lo que entra ese mes. Se
+    pide antes del 22; pasado, el campo se bloquea.
     """
     servicios = obtener_servicios()
     fondos = servicios.pagos.fondos(hoy)
@@ -271,8 +272,9 @@ def _retiro_simulado(mes: date, hoy: date, final: date) -> None:
         st.markdown("**Fondo de ahorro este mes (simulado)**")
         st.caption(
             f"El retiro se pide antes del día {DIA_LIMITE_RETIRO} y entra el "
-            f"{DIA_ABONO_RETIRO} de ese mes; sale de lo que el fondo tenga "
-            "entonces. No registra nada: es para ver cómo se pagaría todo mes a mes."
+            f"{DIA_ABONO_RETIRO} de ese mes, junto con la aportación del mes: "
+            "puedes retirar lo que tenga el fondo más esa aportación. No registra "
+            "nada: es para ver cómo se pagaría todo mes a mes."
         )
         aportaciones = servicios.pagos.simulados_del_mes(mes, "aportacion", hoy)
         for aportacion in aportaciones:
@@ -303,7 +305,8 @@ def _retiro_simulado(mes: date, hoy: date, final: date) -> None:
                     key=f"retiro_{mes:%Y-%m}_{fondo.cuenta_id}",
                     help=(
                         f"Hoy tiene {moneda(fondo.saldo, decimales=2)}; con las "
-                        "aportaciones simuladas va creciendo mes a mes."
+                        "aportaciones simuladas va creciendo mes a mes, y la "
+                        "de este mes ya cuenta para retirar."
                     ),
                 )
             with columnas[1]:
@@ -357,6 +360,14 @@ def dibujar_plan(mes: date, hoy: date, plan: list[MesDelPlan] | None = None) -> 
     if not plan:
         st.info("No hay nada que planear todavía.", icon=":material/info:")
         return
+    if plan[0].mes != date(mes.year, mes.month, 1):
+        st.info(
+            f"{nombre_mes(mes)} ya pasó y lo cuentas con lo registrado: el plan "
+            f"arranca en {nombre_mes(plan[0].mes)} con lo que de verdad tienes y "
+            "debes hoy. Para verlo con lo que habías planeado, elige «Con lo "
+            "planeado» arriba.",
+            icon=":material/history:",
+        )
 
     flujo = servicios.pagos.flujo_del_plan(plan, hoy)
     cierre = servicios.pagos.cierre_del_plan(plan)

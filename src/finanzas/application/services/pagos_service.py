@@ -80,6 +80,13 @@ SIMULADO_APORTACION = "aportacion"
 #: Clave en `configuracion` de la anticipación que fijó el usuario.
 CLAVE_ANTICIPACION = "pagos_anticipacion_dias"
 
+#: Cómo cuenta el plan un mes que ya pasó: con lo registrado de verdad
+#: —arranca en el mes en curso, desde lo que hay hoy— o con lo que se
+#: había planeado para él, y lo que sigue hereda esa simulación.
+PASADOS_REGISTROS = "registros"
+PASADOS_PLAN = "plan"
+CLAVE_PASADOS = "plan_meses_pasados"
+
 #: Cómo se nombra cada fuente en la lista de pagos.
 GASTO_SIN_PAGAR = "Gasto sin pagar"
 DEUDA_EXIGIBLE = "Deuda exigible"
@@ -719,12 +726,50 @@ class PagosService:
             "Hasta qué día del mes siguiente se paga con el dinero de este.",
         )
 
+    def meses_pasados(self) -> str:
+        """Cómo cuenta el plan un mes que ya pasó: «registros» o «plan»."""
+        valor = self._plan.valor(CLAVE_PASADOS)
+        if valor in (PASADOS_REGISTROS, PASADOS_PLAN):
+            return valor
+        return PASADOS_REGISTROS
+
+    def fijar_meses_pasados(self, modo: str) -> None:
+        """
+        Fija cómo cuenta el plan un mes que ya pasó.
+
+        Con «registros», un mes pasado no se simula: el plan arranca en el
+        mes en curso con lo que de verdad hay y se debe. Con «plan», arranca
+        en el mes pasado con lo que se había decidido para él.
+        """
+        if modo not in (PASADOS_REGISTROS, PASADOS_PLAN):
+            raise ValueError("Un mes pasado se cuenta con los registros o con el plan.")
+        self._plan.guardar_valor(
+            CLAVE_PASADOS,
+            modo,
+            "Cómo cuenta el plan un mes que ya pasó: registros o plan.",
+        )
+
+    def inicio_del_plan(self, mes: date, hoy: date | None = None) -> date:
+        """
+        El mes en que arranca el plan que se pide desde `mes`.
+
+        Un mes que ya pasó, contado con los registros, no se simula: el
+        plan arranca en el mes en curso.
+        """
+        hoy = hoy or date.today()
+        inicio = date(mes.year, mes.month, 1)
+        actual = date(hoy.year, hoy.month, 1)
+        if inicio < actual and self.meses_pasados() == PASADOS_REGISTROS:
+            return actual
+        return inicio
+
     # ── Retiros simulados del fondo de ahorro ────────────
     #
     # Un ingreso que sólo existe en el plan: sacar dinero de una cuenta
     # restringida para ver cómo se va pagando todo mes a mes. Se pide
-    # antes del día 22 y entra el 30; entre todos los meses no pueden
-    # pasar de lo que hay en el fondo.
+    # antes del día 22 y entra el 30, el mismo día que la aportación del
+    # mes, que por eso ya cuenta para retirar; entre todos los meses no
+    # pueden pasar de lo que hay en el fondo.
 
     def fondos(self, hoy: date | None = None) -> pd.DataFrame:
         """Las cuentas restringidas de las que se puede simular un retiro."""
@@ -854,11 +899,11 @@ class PagosService:
         """
         El fondo mes a mes, del mes en curso a `hasta`, según la simulación.
 
-        Cada mes: lo que había al pedir el retiro —antes del 22—, lo que se
-        retira, lo que se aporta —el 30, tarde para ese retiro—, lo que se
-        liquida en diciembre y con cuánto cierra. Es la única cuenta del
-        fondo: el tope de los retiros, lo que queda y la liquidación salen
-        de aquí.
+        Cada mes: cuánto se puede retirar —lo que había más la aportación
+        del mes, que entra el 30 junto con el retiro—, lo que se retira, lo
+        que se aporta, lo que se liquida en diciembre y con cuánto cierra.
+        Es la única cuenta del fondo: el tope de los retiros, lo que queda y
+        la liquidación salen de aquí.
         """
         if retiros is None:
             retiros = {
@@ -874,9 +919,9 @@ class PagosService:
         cada = date(hoy.year, hoy.month, 1)
         filas: list[dict[str, object]] = []
         while cada <= fin:
-            al_pedir = hay
             retira = float(retiros.get(f"{cada:%Y-%m}", 0.0))
             aporta = self._aportado(cada, cuenta_id, hoy)
+            al_pedir = hay + aporta
             hay = hay - retira + aporta
             liquida = 0.0
             if (
@@ -1187,7 +1232,9 @@ class PagosService:
         Arma el plan de pagos del mes y lo proyecta hasta la fecha tope.
 
         El primer mes parte de lo disponible hoy más lo que falta por
-        recibir, y sus obligaciones son las de «Por pagar». Los siguientes
+        recibir, y sus obligaciones son las de «Por pagar». Si `mes` ya
+        pasó y los meses pasados se cuentan con los registros, el plan
+        arranca en el mes en curso (ver `inicio_del_plan`). Los siguientes
         suman los ingresos fijos y restan los gastos fijos y las
         parcialidades de los préstamos: sólo lo registrado o configurado,
         sin suponer cuánto se gastará además. Llega hasta la fecha
@@ -1195,7 +1242,7 @@ class PagosService:
         al menos tres meses y a lo más doce.
         """
         hoy = hoy or date.today()
-        inicio = date(mes.year, mes.month, 1)
+        inicio = self.inicio_del_plan(mes, hoy)
         reglas = self._patrimonio.reglas_de_deudas().set_index("cuenta_id")
 
         pendientes = self.por_pagar(inicio, hoy, detalle=True)

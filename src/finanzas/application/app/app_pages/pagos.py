@@ -14,7 +14,11 @@ from finanzas.application.app.components import (
 )
 from finanzas.application.app.plan_de_pagos import dibujar_plan
 from finanzas.application.app.theme import rotulo
-from finanzas.application.services.pagos_service import DEUDA_EXIGIBLE
+from finanzas.application.services.pagos_service import (
+    DEUDA_EXIGIBLE,
+    PASADOS_PLAN,
+    PASADOS_REGISTROS,
+)
 from finanzas.domain.enums import EstadoPago
 
 # ═══════════════════════════════════════════════════════════
@@ -53,6 +57,31 @@ with cabecera[0]:
     )
 mes = opciones_mes[elegido]
 
+# Un mes que ya pasó puede contarse con lo que de verdad pasó o con lo que
+# se había planeado. Se guarda: es una forma de trabajar, no de este clic.
+CON_REGISTROS = "Con lo registrado"
+CON_PLAN = "Con lo planeado"
+MODO_DE = {CON_REGISTROS: PASADOS_REGISTROS, CON_PLAN: PASADOS_PLAN}
+modo_guardado = servicios.pagos.meses_pasados()
+with cabecera[1]:
+    modo_elegido = st.segmented_control(
+        "Meses que ya pasaron, en el plan",
+        list(MODO_DE),
+        default=next(k for k, v in MODO_DE.items() if v == modo_guardado),
+        key="plan_meses_pasados",
+        help=(
+            "Con lo registrado, el plan arranca en el mes en curso con lo que de "
+            "verdad tienes y debes hoy: lo que pasó o no en los meses anteriores "
+            "ya está en tus saldos. Con lo planeado, si eliges un mes que ya "
+            "pasó, el plan arranca ahí con lo que decidiste para ese mes, y los "
+            "siguientes heredan esa simulación."
+        ),
+    )
+if modo_elegido is not None and MODO_DE[modo_elegido] != modo_guardado:
+    servicios.pagos.fijar_meses_pasados(MODO_DE[modo_elegido])
+    invalidar_datos()
+    st.rerun()
+
 calendario = servicios.pagos.calendario(mes)
 exigibles = servicios.patrimonio.exigibles()
 
@@ -62,9 +91,12 @@ st.caption(
 )
 
 # El plan se arma una vez: las cifras de arriba siguen sus decisiones del
-# mes, y la pestaña del plan lo dibuja completo.
+# mes, y la pestaña del plan lo dibuja completo. Si el plan arranca en otro
+# mes —uno pasado, contado con los registros—, las cifras son sólo las del
+# mes elegido.
 plan = servicios.pagos.plan(mes, hoy)
-resumen, pendientes = cifras_del_mes(mes, plan_mes=plan[0] if plan else None)
+del_mes_elegido = plan[0] if plan and plan[0].mes == mes else None
+resumen, pendientes = cifras_del_mes(mes, plan_mes=del_mes_elegido)
 
 pestana_debes, pestana_plan, pestana_ingresos = st.tabs(
     ["Lo que debes", "Plan hasta diciembre", "Ingresos fijos"]

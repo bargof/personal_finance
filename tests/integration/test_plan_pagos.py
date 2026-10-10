@@ -6,7 +6,11 @@ import pandas as pd
 import pytest
 
 from finanzas.application.services.movimientos_service import MovimientosService
-from finanzas.application.services.pagos_service import PagosService
+from finanzas.application.services.pagos_service import (
+    PASADOS_PLAN,
+    PASADOS_REGISTROS,
+    PagosService,
+)
 from finanzas.application.services.patrimonio_service import PatrimonioService
 from finanzas.application.services.suscripciones_service import SuscripcionesService
 from finanzas.data.repositories.catalogos_repository import CatalogosRepository
@@ -573,10 +577,23 @@ def test_con_las_aportaciones_se_puede_retirar_mas(pagos, fondo):
     pagos.crear_simulado("aportacion", "Aportación ITAM", 2_491.58, 30, cuenta_id=fondo)
     pagos.fijar_retiro(date(2026, 10, 1), fondo, 10_000.0, hoy)
 
-    # En noviembre ya está la aportación de octubre, no la de noviembre.
-    pagos.fijar_retiro(date(2026, 11, 1), fondo, 2_491.58, hoy)
+    # En noviembre ya está la aportación de octubre, y la de noviembre entra
+    # el 30 junto con el retiro: cuentan las dos.
+    pagos.fijar_retiro(date(2026, 11, 1), fondo, 2 * 2_491.58, hoy)
     with pytest.raises(ValueError, match="noviembre"):
-        pagos.fijar_retiro(date(2026, 11, 1), fondo, 3_000.0, hoy)
+        pagos.fijar_retiro(date(2026, 11, 1), fondo, 5_000.0, hoy)
+
+
+def test_la_aportacion_del_mes_cuenta_para_su_retiro(pagos, fondo):
+    """Con 10,000 en el fondo y 2,491.58 que entran el 30, se retiran 12,491.58."""
+    hoy = date(2026, 10, 10)
+    pagos.crear_simulado("aportacion", "Aportación ITAM", 2_491.58, 30, cuenta_id=fondo)
+
+    pagos.fijar_retiro(date(2026, 10, 1), fondo, 12_491.58, hoy)
+    with pytest.raises(ValueError, match="octubre"):
+        pagos.fijar_retiro(date(2026, 10, 1), fondo, 12_500.0, hoy)
+
+    assert pagos.fondo_restante(hasta=date(2026, 10, 1), hoy=hoy) == 0.0
 
 
 def test_la_aportacion_no_es_dinero_para_pagar(pagos, fondo):
@@ -689,6 +706,7 @@ def test_desde_un_mes_que_ya_paso_la_renta_del_1_no_se_pierde(
         cuenta_id=ids_catalogo["cuenta"],
         descripcion="Renta",
     )
+    pagos.fijar_meses_pasados(PASADOS_PLAN)
     plan = pagos.plan(SEPTIEMBRE, date(2026, 10, 1))
     rentas = [
         r.obligacion.vence
@@ -699,3 +717,34 @@ def test_desde_un_mes_que_ya_paso_la_renta_del_1_no_se_pierde(
 
     assert date(2026, 10, 1) in rentas
     assert rentas.count(date(2026, 10, 1)) == 1
+
+
+# ── Meses que ya pasaron: con lo registrado o con lo planeado ──
+
+
+def test_los_meses_pasados_se_cuentan_con_lo_registrado(pagos):
+    assert pagos.meses_pasados() == PASADOS_REGISTROS
+
+
+def test_con_lo_registrado_un_mes_pasado_no_se_simula(pagos, escenario):
+    """Pedido desde septiembre el 10 de octubre, el plan arranca en octubre."""
+    hoy = date(2026, 10, 10)
+    plan = pagos.plan(SEPTIEMBRE, hoy)
+
+    assert plan[0].mes == date(2026, 10, 1)
+    assert plan[0].efectivo_inicial == pagos.resumen(date(2026, 10, 1), hoy).disponible
+    assert [m.mes for m in plan] == [m.mes for m in pagos.plan(date(2026, 10, 1), hoy)]
+
+
+def test_con_lo_planeado_un_mes_pasado_arranca_el_plan(pagos, escenario):
+    hoy = date(2026, 10, 10)
+    pagos.fijar_meses_pasados(PASADOS_PLAN)
+
+    assert pagos.plan(SEPTIEMBRE, hoy)[0].mes == SEPTIEMBRE
+    # El mes en curso y los que vienen no cambian con la opción.
+    assert pagos.inicio_del_plan(date(2026, 11, 1), hoy) == date(2026, 11, 1)
+
+
+def test_el_modo_de_los_meses_pasados_se_valida(pagos):
+    with pytest.raises(ValueError, match="registros o con el plan"):
+        pagos.fijar_meses_pasados("otro")
