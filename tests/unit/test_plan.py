@@ -326,3 +326,48 @@ def test_pagar_una_parte_de_la_renta_deja_el_resto_para_el_mes_siguiente():
     assert septiembre.pospuesto == 2_000.0
     assert septiembre.falta == 0
     assert en_octubre.resoluciones[0].obligacion.monto == 2_000.0
+
+
+def test_lo_marcado_pagado_no_usa_dinero_ni_pasa_al_siguiente():
+    plan = resolver_mes(
+        SEPTIEMBRE,
+        1_000.0,
+        0.0,
+        [RENTA, TARJETA],
+        {"renta": Ajuste(Decision.PAGADO), "tdc": Ajuste(Decision.PAGADO)},
+    )
+
+    assert all(r.ya_pagado and r.manual for r in plan.resoluciones)
+    assert plan.a_pagar == plan.pospuesto == plan.falta == 0.0
+    assert plan.queda == 1_000.0
+
+
+def test_lo_abonado_cuenta_para_la_parte_decidida():
+    """Decidí pagar 2,000 y ya se abonaron 1,500: sólo faltan 500."""
+    plan = resolver_mes(
+        SEPTIEMBRE,
+        10_000.0,
+        0.0,
+        [TARJETA],
+        {"tdc": Ajuste(Decision.PARCIAL, 2_000.0, abonado=1_500.0)},
+    )
+    tarjeta = plan.resoluciones[0]
+
+    assert tarjeta.pagado == 500.0
+    assert tarjeta.pospuesto == 4_500.0
+    assert tarjeta.falta == 0.0
+
+
+def test_lo_abonado_de_mas_no_paga_nada():
+    plan = resolver_mes(
+        SEPTIEMBRE,
+        10_000.0,
+        0.0,
+        [TARJETA],
+        {"tdc": Ajuste(Decision.PARCIAL, 1_000.0, abonado=3_000.0)},
+    )
+    tarjeta = plan.resoluciones[0]
+
+    assert tarjeta.pagado == 0.0
+    assert tarjeta.pospuesto == 5_000.0
+    assert "que la cubren" in tarjeta.razon

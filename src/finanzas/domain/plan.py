@@ -37,6 +37,9 @@ class Decision(StrEnum):
     PAGAR = "pagar"
     PARCIAL = "parcial"
     POSPONER = "posponer"
+    #: Ya se pagó, aunque no se haya registrado: sale del plan sin usar el
+    #: dinero del mes y no pasa al siguiente.
+    PAGADO = "pagado"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +65,9 @@ class Obligacion:
     #: Viene de un mes anterior sin pagar: pospuesta o sin dinero. Toca
     #: pagarla; posponerla otra vez sólo se hace a mano.
     arrastrada: bool = False
+    #: Quedó del mes anterior sin registro de pago: puede que ya se haya
+    #: pagado y sólo falte registrarlo, así que se pregunta.
+    del_mes_anterior: bool = False
 
     def puede_posponerse(self, fin_de_mes: date) -> bool:
         """Si este mes todavía se puede dejar para el siguiente."""
@@ -95,6 +101,8 @@ class Resolucion:
     falta: float
     razon: str
     manual: bool = False
+    #: Se marcó como ya pagado: no cuenta en nada de lo que se paga.
+    ya_pagado: bool = False
 
 
 @dataclass(slots=True)
@@ -158,6 +166,9 @@ class Ajuste:
 
     decision: Decision
     monto: float | None = None
+    #: Lo que ya se abonó al concepto desde que se decidió pagar una parte:
+    #: cuenta para esa parte, así que sólo falta pagar lo que reste.
+    abonado: float = 0.0
 
 
 def fin_de_mes(mes: date) -> date:
@@ -222,7 +233,10 @@ def resolver_mes(
     # Lo que se decidió pagar a mano va antes que nada: es un compromiso.
     def orden(o: Obligacion) -> tuple:
         ajuste = ajustes.get(o.clave)
-        a_mano = ajuste is not None and ajuste.decision != Decision.POSPONER
+        a_mano = ajuste is not None and ajuste.decision in (
+            Decision.PAGAR,
+            Decision.PARCIAL,
+        )
         return (not a_mano, *_prioridad(o, fin))
 
     resoluciones: dict[str, Resolucion] = {}
@@ -231,6 +245,12 @@ def resolver_mes(
         puede = obligacion.puede_posponerse(fin)
         sola = obligacion.se_pospone_sola(fin)
         razon = _razon(obligacion, fin)
+
+        if ajuste is not None and ajuste.decision == Decision.PAGADO:
+            resoluciones[obligacion.clave] = Resolucion(
+                obligacion, 0.0, 0.0, 0.0, "Ya lo pagaste", True, ya_pagado=True
+            )
+            continue
 
         # Posponer a mano sólo si todavía se puede: la renta no, y lo que
         # llegó a su tope tampoco. Si no se puede, se trata como si nada.
@@ -245,7 +265,8 @@ def resolver_mes(
         a_mano = ajuste is not None
         objetivo = obligacion.monto
         if a_mano and ajuste.decision == Decision.PARCIAL:
-            objetivo = min(max(float(ajuste.monto or 0.0), 0.0), obligacion.monto)
+            parte = float(ajuste.monto or 0.0) - max(ajuste.abonado, 0.0)
+            objetivo = min(max(parte, 0.0), obligacion.monto)
 
         if a_mano or not sola or obligacion.parcial:
             pagado = min(objetivo, max(efectivo, 0.0))
@@ -267,6 +288,10 @@ def resolver_mes(
                 if ajuste.decision == Decision.PARCIAL
                 else "Decidiste pagarlo"
             )
+            if ajuste.decision == Decision.PARCIAL and ajuste.abonado > 0:
+                razon += f"; desde entonces ya abonaste {ajuste.abonado:,.2f}" + (
+                    ", que la cubren" if objetivo <= 0 else ""
+                )
         elif sola:
             pospuesto, falta = round(obligacion.monto - pagado, 2), 0.0
         else:

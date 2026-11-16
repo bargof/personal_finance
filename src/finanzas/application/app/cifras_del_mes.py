@@ -11,6 +11,7 @@ from finanzas.application.services.pagos_service import (
     COMO_OTRO,
     COMO_PENDIENTE,
     COMO_RESTRINGIDA,
+    PASADOS_PLAN,
     ResumenPagos,
 )
 from finanzas.domain.enums import EstadoPago
@@ -322,8 +323,14 @@ def cifras_del_mes(
         with _desglose(clave, "queda"):
             if plan_mes is not None:
                 st.markdown("**Con tu plan**")
+                # Con lo registrado, el plan arranca de lo que hay hoy; con lo
+                # planeado, de lo que dejó la simulación del mes anterior.
+                planeado = servicios.pagos.meses_pasados() == PASADOS_PLAN
+                arranque = (
+                    "Empiezas el mes con (planeado)" if planeado else "Disponible hoy"
+                )
                 calculo = [
-                    ("Disponible hoy", plan_mes.efectivo_inicial),
+                    (arranque, plan_mes.efectivo_inicial),
                     ("+ Entra este mes", plan_mes.ingresos),
                     ("− Vas a pagar", plan_mes.a_pagar),
                 ]
@@ -338,6 +345,12 @@ def cifras_del_mes(
                 st.caption(
                     "Cuenta lo que entra este mes —la nómina que falta y los "
                     "retiros que simulaste— y deja fuera lo que pospones."
+                    + (
+                        ""
+                        if planeado
+                        else " Una quincena cuya fecha ya pasó no se suma si "
+                        "verificaste el saldo de su cuenta después: ya está ahí."
+                    )
                 )
                 st.markdown("**Sin plan**")
             filas_calculo = [

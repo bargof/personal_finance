@@ -89,6 +89,7 @@ CLAVE_PASADOS = "plan_meses_pasados"
 
 #: Cómo se nombra cada fuente en la lista de pagos.
 GASTO_SIN_PAGAR = "Gasto sin pagar"
+GASTO_PLANEADO = "Gasto planeado"
 DEUDA_EXIGIBLE = "Deuda exigible"
 SALDO_TARJETA = "Saldo de tarjeta"
 
@@ -142,6 +143,19 @@ class ResumenPagos:
         return round(self.disponible - self.por_pagar, 2)
 
 
+@dataclass(slots=True)
+class VistaDelPlan:
+    """El plan que enseña la vista, y el día desde el que se armó."""
+
+    #: Los meses encadenados: cada uno empieza con lo que dejó el anterior.
+    meses: list[MesDelPlan]
+    #: El día desde el que se armó: hoy, o el día 1 del mes anterior si se
+    #: ve con lo planeado. Lo que pasó después no cuenta.
+    desde: date
+    #: Si arranca de lo que hay hoy en las cuentas o de lo planeado.
+    con_lo_registrado: bool = True
+
+
 class PagosService:
     """Casos de uso de la vista de pagos del mes."""
 
@@ -170,6 +184,12 @@ class PagosService:
         Cada cargo busca el movimiento que lo paga cerca de su fecha: un
         gasto confirmado de su categoría (o que lo nombre) por un monto
         parecido. Cada movimiento paga un solo cargo.
+
+        Sin movimiento, un cargo que se cobra a una tarjeta de crédito
+        cuenta como pagado si el saldo de la tarjeta se verificó en su
+        fecha o después: ya viene en ese saldo, que se pide como «Resto
+        del saldo». Pedirlo también aparte lo contaría dos veces. Un
+        cargo de una cuenta de débito no: su saldo no dice qué se pagó.
 
         Lo que vence en los primeros días del mes siguiente —hasta el día
         de anticipación, el 1 por defecto: la renta— se paga con el dinero
@@ -217,9 +237,12 @@ class PagosService:
         siguiente = fin + timedelta(days=1)
         # Hasta qué día del mes siguiente se paga con el dinero de este.
         horizonte = _dia_del_mes(siguiente, dias) if dias > 0 else fin
+        # Lo registrado después de hoy todavía no pasa: no paga nada. Así
+        # el plan visto desde un día anterior no da por pagado lo que se
+        # pagó después, con dinero que ese día aún estaba en la cuenta.
         gastos = self._movimientos.listar(
             desde=inicio - timedelta(days=VENTANA_DIAS),
-            hasta=max(fin, horizonte) + timedelta(days=VENTANA_DIAS),
+            hasta=min(max(fin, horizonte) + timedelta(days=VENTANA_DIAS), hoy),
             tipos=[str(TipoMovimiento.GASTO)],
             estado=str(EstadoMovimiento.CONFIRMADO),
         )
@@ -233,6 +256,7 @@ class PagosService:
                 "categoria": cargo.categoria,
                 "cuenta": cargo.cuenta,
                 "monto": float(cargo.costo_por_cobro),
+                "cuenta_id": _entero_o_nulo(cargo.cuenta_id),
                 "categoria_id": cargo.categoria_id,
                 "subcategoria_id": cargo.subcategoria_id,
                 "posponible": bool(cargo.posponible),
@@ -262,10 +286,23 @@ class PagosService:
         # quedarse con el mismo movimiento, se lo lleva el que vencía antes.
         filas.sort(key=lambda f: (f["fecha"] is None, f["fecha"] or fin, f["servicio"]))
         usados: set[int] = set()
+        tarjetas: dict[int, date] | None = None
         for fila in filas:
             pago = None
             if fila["fecha"] is not None:
                 pago = _buscar_pago(fila, gastos, usados)
+            if pago is None and fila["fecha"] is not None and fila["fecha"] <= hoy:
+                if tarjetas is None:
+                    tarjetas = self._tarjetas_verificadas(hoy)
+                verificada = tarjetas.get(fila["cuenta_id"])
+                if verificada is not None and verificada >= fila["fecha"]:
+                    fila |= {
+                        "estado": str(EstadoPago.PAGADO),
+                        "movimiento_id": None,
+                        "pagado_el": fila["fecha"],
+                        "en_sin_pagar": False,
+                    }
+                    continue
             if pago is None:
                 fila |= {
                     "estado": str(EstadoPago.segun_fecha(fila["fecha"], hoy))
@@ -278,7 +315,10 @@ class PagosService:
                 continue
 
             usados.add(int(pago["id"]))
-            pagado = pd.notna(pago["fecha_pago"])
+            pagado = (
+                pd.notna(pago["fecha_pago"])
+                and pd.Timestamp(pago["fecha_pago"]).date() <= hoy
+            )
             fila |= {
                 "estado": str(
                     EstadoPago.PAGADO
@@ -293,6 +333,19 @@ class PagosService:
             }
 
         return pd.DataFrame(filas, columns=columnas)
+
+    def _tarjetas_verificadas(self, hoy: date) -> dict[int, date]:
+        """La fecha del último saldo verificado de cada tarjeta, hasta `hoy`."""
+        saldos = self._patrimonio.saldos(hoy)
+        if saldos.empty:
+            return {}
+        return {
+            int(cuenta.cuenta_id): cuenta.ancla_fecha.date()
+            for cuenta in saldos.itertuples()
+            if TipoCuenta(cuenta.tipo) == TipoCuenta.CREDITO
+            and pd.notna(cuenta.ancla_fecha)
+            and cuenta.ancla_fecha.date() <= hoy
+        }
 
     # ── Lo que hay que pagar ─────────────────────────────
 
@@ -318,27 +371,7 @@ class PagosService:
         hoy = hoy or date.today()
         filas = []
 
-        calendario = self.calendario(mes, hoy)
-        if not calendario.empty:
-            pendientes = calendario[
-                (calendario["estado"] != str(EstadoPago.PAGADO))
-                & ~calendario["en_sin_pagar"].astype(bool)
-            ]
-            for cargo in pendientes.itertuples():
-                filas.append(
-                    {
-                        "concepto": cargo.servicio,
-                        "origen": cargo.clase,
-                        "cuenta": cargo.cuenta,
-                        "monto": float(cargo.monto),
-                        "fecha_limite": cargo.fecha,
-                        "estado": cargo.estado,
-                        "clave": f"fijo:{cargo.id}:{cargo.fecha}",
-                        "cuenta_id": None,
-                        "posponible": bool(cargo.posponible),
-                        "tope": cargo.posponer_hasta,
-                    }
-                )
+        filas.extend(_cargos_pendientes(self.calendario(mes, hoy)))
 
         exigibles = self._patrimonio.exigibles(hoy)
         if not exigibles.empty:
@@ -374,7 +407,7 @@ class PagosService:
                     }
                 )
 
-        sin_pagar = self._movimientos.por_pagar()
+        sin_pagar = self._sin_pagar(hoy)
         if not sin_pagar.empty:
             for gasto in sin_pagar.itertuples():
                 filas.append(
@@ -412,6 +445,13 @@ class PagosService:
             .drop(columns=["_orden", "_fecha"])
             .reset_index(drop=True)
         )
+
+    def _sin_pagar(self, hoy: date) -> pd.DataFrame:
+        """Lo gastado hasta `hoy` que sigue sin pagarse."""
+        sin_pagar = self._movimientos.por_pagar()
+        if sin_pagar.empty:
+            return sin_pagar
+        return sin_pagar[pd.to_datetime(sin_pagar["fecha"]).dt.date <= hoy]
 
     # ── Ingresos ─────────────────────────────────────────
     #
@@ -568,9 +608,13 @@ class PagosService:
         )
         restringidas = self._patrimonio.cuentas_restringidas()
         registrados["restringida"] = registrados["cuenta_id"].isin(restringidas)
-        confirmado = registrados["estado"] == str(EstadoMovimiento.CONFIRMADO)
+        # Lo confirmado con fecha después de hoy todavía no llega: visto
+        # desde un día anterior, la nómina de ese mes estaba por recibir.
+        registrados["llego"] = (
+            registrados["estado"] == str(EstadoMovimiento.CONFIRMADO)
+        ) & (pd.to_datetime(registrados["fecha"]).dt.date <= hoy)
         registrados["cuenta_como"] = COMO_OTRO
-        registrados.loc[~confirmado, "cuenta_como"] = COMO_PENDIENTE
+        registrados.loc[~registrados["llego"], "cuenta_como"] = COMO_PENDIENTE
         registrados.loc[registrados["restringida"], "cuenta_como"] = COMO_RESTRINGIDA
         registrados["ingreso_fijo"] = ""
 
@@ -595,17 +639,14 @@ class PagosService:
         # registrado como pendiente, para no contar dos veces la nómina que
         # alguien ya apuntó como proyección.
         usados: set[int] = set()
-        for pasada in (str(EstadoMovimiento.CONFIRMADO), None):
+        for llego in (True, False):
             for fila in filas:
                 if "movimiento_id" in fila:
                     continue
                 elegibles = registrados[
-                    ~registrados["restringida"] & ~registrados.index.isin(usados)
-                ]
-                elegibles = elegibles[
-                    elegibles["estado"] == pasada
-                    if pasada
-                    else elegibles["estado"] != str(EstadoMovimiento.CONFIRMADO)
+                    ~registrados["restringida"]
+                    & ~registrados.index.isin(usados)
+                    & (registrados["llego"] == llego)
                 ]
                 indice = _buscar_ingreso(fila["_fijo"], fila["fecha"], elegibles)
                 if indice is None:
@@ -614,7 +655,6 @@ class PagosService:
                 movimiento = registrados.loc[indice]
                 registrados.loc[indice, "cuenta_como"] = COMO_FIJO
                 registrados.loc[indice, "ingreso_fijo"] = fila["concepto"]
-                llego = pasada is not None
                 fila |= {
                     "movimiento_id": int(movimiento["id"]),
                     "recibido": float(movimiento["monto"]) if llego else None,
@@ -692,7 +732,7 @@ class PagosService:
                 sum(saldo["monto"] for saldo in _saldos_de_tarjeta(exigibles)), 2
             )
 
-        resumen.sin_pagar = round(self._movimientos.total_por_pagar(), 2)
+        resumen.sin_pagar = round(float(self._sin_pagar(hoy)["monto"].sum()), 2)
 
         return resumen
 
@@ -701,8 +741,9 @@ class PagosService:
     # Cuando no alcanza para todo: qué pagar ahora y qué dejar para
     # después, y cómo quedan los meses que vienen con esa decisión. Las
     # obligaciones del primer mes son exactamente las de «Por pagar»; las
-    # de los siguientes, los gastos fijos, las parcialidades y el gasto
-    # del día a día.
+    # de los siguientes, los gastos fijos, las parcialidades y los gastos
+    # planeados. El gasto del día a día —lo que se carga a las tarjetas— no
+    # se supone: aparece cuando el mes llega y se verifica el saldo.
 
     def anticipacion_dias(self) -> int:
         """Hasta qué día del mes siguiente se paga con el dinero de este."""
@@ -1078,6 +1119,58 @@ class PagosService:
             if a["cuenta_id"] is not None and int(a["cuenta_id"]) == cuenta_id
         )
 
+    # ── Gastos planeados ─────────────────────────────────
+    #
+    # Un gasto que todavía no pasa, con sólo descripción y monto, para ver
+    # cómo quedaría el plan si se hace: entra a su mes como algo que toca
+    # pagar. No se pospone solo —la idea es ver qué pasa si se gasta—,
+    # pero se puede pagar una parte. Nunca se registra.
+
+    def gastos_planeados(self, mes: date | None = None) -> pd.DataFrame:
+        """Los gastos planeados, todos o sólo los de un mes."""
+        filas = [
+            fila | {"mes": date(int(fila["mes"][:4]), int(fila["mes"][5:]), 1)}
+            for fila in self._plan.gastos()
+        ]
+        gastos = pd.DataFrame(filas, columns=["id", "mes", "concepto", "monto"])
+        if mes is not None:
+            gastos = gastos[gastos["mes"] == date(mes.year, mes.month, 1)]
+        return gastos.reset_index(drop=True)
+
+    def planear_gasto(self, mes: date, concepto: str, monto: float) -> int:
+        """
+        Planea un gasto en un mes, sólo para el plan.
+
+        Raises
+        ------
+        ValueError
+            Si falta la descripción o el monto no es positivo.
+        """
+        concepto = (concepto or "").strip()
+        if not concepto:
+            raise ValueError("Ponle una descripción al gasto.")
+        if float(monto) <= 0:
+            raise ValueError("El monto va en positivo.")
+        return self._plan.crear_gasto(
+            date(mes.year, mes.month, 1), concepto, round(float(monto), 2)
+        )
+
+    def quitar_gasto_planeado(self, gasto_id: int) -> None:
+        """Quita un gasto planeado."""
+        self._plan.eliminar_gasto(int(gasto_id))
+
+    def _obligaciones_planeadas(self, mes: date) -> list[Obligacion]:
+        """Los gastos planeados de un mes, como algo que toca pagar."""
+        return [
+            Obligacion(
+                clave=f"planeado:{int(fila.id)}",
+                concepto=fila.concepto,
+                origen=GASTO_PLANEADO,
+                monto=float(fila.monto),
+            )
+            for fila in self.gastos_planeados(mes).itertuples()
+        ]
+
     def acciones_del_plan(
         self, plan: list[MesDelPlan], hoy: date | None = None
     ) -> pd.DataFrame:
@@ -1089,6 +1182,7 @@ class PagosService:
         nueva. Lo que sigue la sugerencia no aparece: no es una acción.
         """
         hoy = hoy or date.today()
+        actual = date(hoy.year, hoy.month, 1)
         filas: list[dict[str, object]] = []
         for indice, mes in enumerate(plan):
             siguiente = plan[indice + 1].mes if indice + 1 < len(plan) else None
@@ -1113,6 +1207,16 @@ class PagosService:
                             ),
                         }
                     )
+            for gasto in self.gastos_planeados(mes.mes).itertuples():
+                filas.append(
+                    {
+                        "mes": mes.mes,
+                        "accion": "Gasto planeado",
+                        "concepto": gasto.concepto,
+                        "monto": float(gasto.monto),
+                        "detalle": "Sólo en el plan",
+                    }
+                )
             liquidacion = _dia_del_mes(mes.mes, DIA_LIQUIDACION_FONDO)
             for cuenta, monto in self.liquidaciones_del_mes(mes.mes, hoy):
                 filas.append(
@@ -1125,7 +1229,10 @@ class PagosService:
                     }
                 )
             abono = _dia_del_mes(mes.mes, DIA_ABONO_RETIRO)
-            for cuenta, monto in self._retiros_del_mes(mes.mes):
+            # Un retiro de un mes que ya pasó no entra: si se hizo, ya está
+            # en las cuentas.
+            retiros = self._retiros_del_mes(mes.mes) if mes.mes >= actual else []
+            for cuenta, monto in retiros:
                 filas.append(
                     {
                         "mes": mes.mes,
@@ -1135,14 +1242,17 @@ class PagosService:
                         "detalle": f"Entra el {abono:%d/%m}",
                     }
                 )
-            decididas = self._plan.ajustes(mes.mes)
+            decididas = self._decisiones_del_plan(mes.mes, mes.mes == actual)
             for r in mes.resoluciones:
                 if not r.manual or r.obligacion.clave not in decididas:
                     continue
                 decision, monto_decidido = decididas[r.obligacion.clave]
                 # La acción es lo que se decidió, no lo que resultó: pagar
                 # una parte sin dinero sigue siendo pagar una parte.
-                if decision == Decision.POSPONER:
+                if decision == Decision.PAGADO:
+                    accion, monto = "Ya pagado", r.obligacion.monto
+                    detalle = "No sale de lo que tienes"
+                elif decision == Decision.POSPONER:
                     accion, monto, detalle = "Posponer", r.pospuesto, f"Se paga{para}"
                 elif decision == Decision.PARCIAL:
                     accion = "Pagar una parte"
@@ -1196,14 +1306,24 @@ class PagosService:
         clave: str,
         decision: str | None,
         monto: float | None = None,
+        base: float | None = None,
     ) -> None:
         """
         Guarda qué hacer con un concepto del mes; None vuelve a la sugerencia.
 
+        Parameters
+        ----------
+        base : float, optional
+            Lo que se debe hoy del concepto, al decidir pagar una parte en
+            el mes en curso. Si después la deuda baja —se pagó y se verificó
+            el saldo—, lo que bajó cuenta para esa parte y no se pide otra
+            vez.
+
         Raises
         ------
         ValueError
-            Si la decisión no existe o un pago parcial no dice cuánto.
+            Si la decisión no existe, un pago parcial no dice cuánto o se
+            marca como pagada una deuda: eso lo dice su saldo.
         """
         if decision is None:
             self._plan.quitar_ajuste(mes, clave)
@@ -1212,11 +1332,19 @@ class PagosService:
         decision = Decision(decision)
         if decision == Decision.PARCIAL and (monto is None or float(monto) < 0):
             raise ValueError("Di cuánto vas a pagar de ese concepto.")
+        if decision == Decision.PAGADO and es_de_deuda(clave):
+            raise ValueError(
+                "Lo que debes de una tarjeta o un préstamo sale de su saldo: si ya "
+                "lo pagaste, verifica el saldo de esa cuenta en Patrimonio y lo "
+                "que falta por pagar baja solo."
+            )
+        parcial = decision == Decision.PARCIAL
         self._plan.guardar_ajuste(
             mes,
             clave,
             str(decision),
-            float(monto) if decision == Decision.PARCIAL else None,
+            float(monto) if parcial else None,
+            round(float(base), 2) if parcial and base is not None else None,
         )
 
     def decisiones(self, mes: date) -> dict[str, tuple[str, float | None]]:
@@ -1227,17 +1355,32 @@ class PagosService:
         """Vuelve todo el mes a lo que sugiera el plan."""
         self._plan.quitar_ajustes(mes)
 
-    def plan(self, mes: date, hoy: date | None = None) -> list[MesDelPlan]:
+    def plan(
+        self,
+        mes: date,
+        hoy: date | None = None,
+        con_lo_registrado: bool = False,
+    ) -> list[MesDelPlan]:
         """
         Arma el plan de pagos del mes y lo proyecta hasta la fecha tope.
 
         El primer mes parte de lo disponible hoy más lo que falta por
-        recibir, y sus obligaciones son las de «Por pagar». Si `mes` ya
+        recibir, y sus obligaciones son las de «Por pagar».
+
+        Un ingreso fijo cuya fecha ya pasó, sin registrar, no se suma si el
+        saldo de su cuenta se verificó en o después de esa fecha: lo
+        disponible ya lo trae. Si el saldo verificado es de antes, se suma,
+        porque lo disponible todavía no lo tiene (ver `_fijos_por_sumar`).
+
+        `con_lo_registrado` trae además al primer mes lo que quedó del mes
+        anterior sin registro de pago —sus gastos fijos, lo exigible que
+        venció en él—, marcado para preguntar si ya se pagó. Si `mes` ya
         pasó y los meses pasados se cuentan con los registros, el plan
         arranca en el mes en curso (ver `inicio_del_plan`). Los siguientes
         suman los ingresos fijos y restan los gastos fijos y las
         parcialidades de los préstamos: sólo lo registrado o configurado,
-        sin suponer cuánto se gastará además. Llega hasta la fecha
+        sin suponer cuánto se gastará además. Cada mes suma, encima, los
+        gastos que se hayan planeado en él. Llega hasta la fecha
         tope más lejana de las deudas, o hasta diciembre si es antes, con
         al menos tres meses y a lo más doce.
         """
@@ -1267,15 +1410,26 @@ class PagosService:
         ingreso_fijo = (
             float(fijos_activos["monto"].sum()) if not fijos_activos.empty else 0.0
         )
+        if con_lo_registrado:
+            anteriores = self._pendientes_del_anterior(inicio, hoy, reglas, primeras)
+            claves = {o.clave for o in anteriores}
+            primeras = [
+                *anteriores,
+                *(o for o in primeras if o.clave not in claves),
+            ]
+            vistas = {o.clave for o in primeras}
         resumen = self.resumen(inicio, hoy)
+        entra = (
+            self._por_llegar(inicio, hoy)
+            + sum(monto for _, monto in self._retiros_del_mes(inicio))
+            + self._ingreso_simulado(inicio, hoy)
+            + sum(monto for _, monto in self.liquidaciones_del_mes(inicio, hoy))
+        )
         entradas = [
             EntradaMes(
                 inicio,
-                resumen.por_recibir
-                + sum(monto for _, monto in self._retiros_del_mes(inicio))
-                + self._ingreso_simulado(inicio, hoy)
-                + sum(monto for _, monto in self.liquidaciones_del_mes(inicio, hoy)),
-                tuple(primeras),
+                entra,
+                (*primeras, *self._obligaciones_planeadas(inicio)),
             )
         ]
 
@@ -1353,6 +1507,7 @@ class PagosService:
                     )
                 )
 
+            obligaciones.extend(self._obligaciones_planeadas(siguiente))
             retiros = (
                 sum(monto for _, monto in self._retiros_del_mes(siguiente))
                 + self._ingreso_simulado(siguiente, hoy)
@@ -1366,11 +1521,189 @@ class PagosService:
         ajustes = {
             entrada.mes: {
                 clave: Ajuste(Decision(decision), monto)
-                for clave, (decision, monto) in self._plan.ajustes(entrada.mes).items()
+                for clave, (decision, monto) in self._decisiones_del_plan(
+                    entrada.mes, entrada.mes == inicio
+                ).items()
             }
             for entrada in entradas
         }
+        if con_lo_registrado:
+            ajustes[inicio] = self._con_lo_abonado(inicio, ajustes[inicio], primeras)
         return proyectar(resumen.disponible, entradas, ajustes)
+
+    def _con_lo_abonado(
+        self, mes: date, ajustes: dict[str, Ajuste], obligaciones: list[Obligacion]
+    ) -> dict[str, Ajuste]:
+        """
+        Descuenta de cada «pagar una parte» lo que la deuda bajó desde entonces.
+
+        Al decidir pagar una parte de una tarjeta o de lo exigible en el mes
+        en curso se guarda cuánto se debía. Si hoy se debe menos, la
+        diferencia se pagó —se registró o se verificó el saldo— y cuenta
+        para esa parte: no se pide otra vez.
+        """
+        bases = self._plan.bases(mes)
+        montos = {o.clave: o.monto for o in obligaciones}
+        resultado = dict(ajustes)
+        for clave, ajuste in ajustes.items():
+            if (
+                ajuste.decision != Decision.PARCIAL
+                or clave not in bases
+                or clave not in montos
+                or not es_de_deuda(clave)
+            ):
+                continue
+            abonado = round(bases[clave] - montos[clave], 2)
+            if abonado > 0:
+                resultado[clave] = replace(ajuste, abonado=abonado)
+        return resultado
+
+    def _pendientes_del_anterior(
+        self,
+        mes: date,
+        hoy: date,
+        reglas: pd.DataFrame,
+        de_hoy: list[Obligacion],
+    ) -> list[Obligacion]:
+        """
+        Lo que quedó del mes anterior a `mes` sin registro de pago.
+
+        Sus gastos fijos —con la renta del día 1 que se pagaba con el
+        dinero de ese mes— y lo exigible de hoy que ya había vencido en
+        él. Van marcados para preguntar si ya se pagaron.
+        """
+        anterior = _desplazar_mes(mes, -1)
+        fin = _limites_del_mes(anterior)[1]
+        cargos = [
+            _obligacion(fila, reglas)
+            for fila in _cargos_pendientes(self.calendario(anterior, hoy))
+        ]
+        vencidas = [
+            o
+            for o in de_hoy
+            if o.clave.startswith("exigible:")
+            and o.vence is not None
+            and o.vence <= fin
+        ]
+        return [replace(o, del_mes_anterior=True) for o in (*cargos, *vencidas)]
+
+    def _por_llegar(self, mes: date, hoy: date) -> float:
+        """
+        Lo que falta por recibir en el mes y no está en lo disponible.
+
+        Un ingreso fijo cuya fecha ya pasó y no se registró sólo se da por
+        recibido si el saldo de su cuenta se verificó ese día o después: ese
+        saldo ya lo trae. Si el último saldo verificado es de antes, lo
+        disponible todavía no lo tiene y se suma aquí. Lo registrado como
+        pendiente también cuenta.
+        """
+        fijos, registrados = self._ingresos_del_mes(mes, hoy)
+        return round(
+            float(fijos.loc[self._fijos_por_sumar(fijos, hoy), "monto"].sum())
+            + float(
+                registrados.loc[
+                    registrados["cuenta_como"] == COMO_PENDIENTE, "monto"
+                ].sum()
+            ),
+            2,
+        )
+
+    def _fijos_por_sumar(self, fijos: pd.DataFrame, hoy: date) -> pd.Series:
+        """
+        Qué ingresos fijos del mes faltan en lo disponible de `hoy`.
+
+        Los que todavía no llegan, y los atrasados —su fecha ya pasó sin
+        registro— cuya cuenta no tiene un saldo verificado en o después de
+        esa fecha. Sin cuenta en el ingreso fijo, basta con que alguna
+        cuenta líquida se haya verificado desde entonces.
+        """
+        por_recibir = fijos["estado"] == str(EstadoIngreso.POR_RECIBIR)
+        atrasados = fijos["estado"] == str(EstadoIngreso.ATRASADO)
+        if not atrasados.any():
+            return por_recibir
+
+        saldos = self._patrimonio.saldos(hoy)
+        liquidas = saldos[
+            saldos["tipo"].map(lambda t: TipoCuenta(t).es_liquida)
+            & ~saldos["restringida"].astype(bool)
+        ]
+        verificada: dict[int, date] = {}
+        for cuenta in liquidas.itertuples():
+            if pd.notna(cuenta.ancla_fecha) and cuenta.ancla_fecha.date() <= hoy:
+                verificada[int(cuenta.cuenta_id)] = cuenta.ancla_fecha.date()
+        cuenta_de = {
+            int(f.id): _entero_o_nulo(f.cuenta_id)
+            for f in self._ingresos_fijos.listar().itertuples()
+        }
+
+        def falta(fila) -> bool:
+            cuenta_id = cuenta_de.get(int(fila["id"]))
+            if cuenta_id is not None:
+                desde = verificada.get(cuenta_id)
+            else:
+                desde = max(verificada.values(), default=None)
+            return desde is None or desde < fila["fecha"]
+
+        return por_recibir | (atrasados & fijos.apply(falta, axis=1).astype(bool))
+
+    def vista_del_plan(self, hoy: date | None = None) -> VistaDelPlan:
+        """
+        El plan que se enseña, hasta la fecha tope.
+
+        Con lo planeado, arranca en el mes anterior como se planeó, desde
+        su día 1 y con todo lo que se esperaba recibir, y lo que sigue
+        hereda esa simulación. Con lo registrado, arranca en el mes en curso
+        con lo que hay hoy en las cuentas más lo que falta por llegar, y
+        trae lo que quedó del mes anterior sin registro de pago para
+        preguntar si ya se pagó.
+        """
+        hoy = hoy or date.today()
+        actual = date(hoy.year, hoy.month, 1)
+        if self.meses_pasados() == PASADOS_PLAN:
+            anterior = _desplazar_mes(actual, -1)
+            return VistaDelPlan(
+                meses=self.plan(anterior, anterior),
+                desde=anterior,
+                con_lo_registrado=False,
+            )
+        return VistaDelPlan(
+            meses=self.plan(actual, hoy, con_lo_registrado=True),
+            desde=hoy,
+            con_lo_registrado=True,
+        )
+
+    def _decisiones_del_plan(
+        self, mes: date, es_el_primero: bool
+    ) -> dict[str, tuple[str, float | None]]:
+        """
+        Lo decidido para un mes, tal como lo aplica el plan.
+
+        Lo marcado como pagado en otro mes, si es un cargo de una sola vez,
+        también vale aquí. Cuando un mes llega a ser el primero del plan, su
+        parcialidad deja
+        de ir aparte y se vuelve parte de lo exigible de la deuda. Lo que
+        se había decidido para ella vale entonces para lo exigible, si no
+        hay una decisión propia para eso.
+        """
+        guardadas = self._plan.ajustes(date(mes.year, mes.month, 1))
+        # Lo que se marcó como pagado lo está en cualquier mes: un cargo
+        # fijo de una fecha, un gasto sin pagar, una parcialidad. Lo
+        # exigible y el saldo de una tarjeta, no: su clave vuelve cada mes.
+        for clave in self._plan.claves_pagadas():
+            if clave.startswith(("fijo:", "sinpagar:", "planeado:", "parcialidad:")):
+                guardadas.setdefault(clave, (str(Decision.PAGADO), None))
+        if es_el_primero:
+            sufijo = f":{mes:%Y-%m}"
+            for clave, valor in list(guardadas.items()):
+                # «Pagado» no pasa: la parcialidad es sólo una parte de lo
+                # exigible, y marcarlo todo pagado escondería el resto.
+                if (
+                    clave.startswith("parcialidad:")
+                    and clave.endswith(sufijo)
+                    and valor[0] != str(Decision.PAGADO)
+                ):
+                    guardadas.setdefault(f"exigible:{clave.split(':')[1]}", valor)
+        return guardadas
 
     def flujo_del_plan(
         self, plan: list[MesDelPlan], hoy: date | None = None
@@ -1379,10 +1712,10 @@ class PagosService:
         Pone el plan en el calendario: qué día entra y qué día sale cuánto.
 
         Cada pago va el día en que vence (o hoy, si ya venció o no tiene
-        fecha; o al empezar su mes, en uno futuro). El gasto del día a día
-        se reparte por semanas. Los ingresos fijos entran su día; en el
-        mes en curso, sólo los que faltan por llegar. El saldo empieza en
-        lo disponible hoy y acumula día con día: si baja de cero a mitad
+        fecha; o al empezar su mes, en uno futuro). Los ingresos fijos
+        entran su día; en el mes en curso, sólo los que faltan por llegar.
+        El saldo empieza en lo disponible hoy y acumula día con día: si
+        baja de cero a mitad
         de mes, es que ese día no alcanza aunque el mes cierre bien.
 
         Returns
@@ -1399,13 +1732,17 @@ class PagosService:
 
         eventos: list[dict[str, object]] = []
 
-        primero = plan[0].mes
-        fijos, registrados = self._ingresos_del_mes(primero, hoy)
-        for fila in fijos.itertuples():
-            if fila.estado != str(EstadoIngreso.RECIBIDO):
-                eventos.append(
-                    _entrada(max(fila.fecha, hoy), fila.concepto, float(fila.monto))
-                )
+        # Lo que entra empieza en el mes de hoy: en uno que ya pasó, lo que
+        # llegó ya está en las cuentas.
+        actual = date(hoy.year, hoy.month, 1)
+        fijos, registrados = self._ingresos_del_mes(actual, hoy)
+        # Uno cuya fecha ya pasó sólo está en las cuentas si se verificó su
+        # saldo después; si no, entra hoy.
+        por_sumar = self._fijos_por_sumar(fijos, hoy)
+        for fila in fijos[por_sumar].itertuples():
+            eventos.append(
+                _entrada(max(fila.fecha, hoy), fila.concepto, float(fila.monto))
+            )
         for fila in registrados[
             registrados["cuenta_como"] == COMO_PENDIENTE
         ].itertuples():
@@ -1418,6 +1755,8 @@ class PagosService:
             )
 
         for mes in plan:
+            if mes.mes < actual:
+                continue
             for simulado in self.simulados_del_mes(mes.mes, SIMULADO_INGRESO, hoy):
                 eventos.append(
                     _entrada(
@@ -1444,7 +1783,9 @@ class PagosService:
                 )
 
         catalogo = self._ingresos_fijos.listar(solo_activos=True)
-        for mes in plan[1:]:
+        for mes in plan:
+            if mes.mes <= actual:
+                continue
             for fijo in catalogo.itertuples():
                 eventos.append(
                     _entrada(
@@ -1506,6 +1847,47 @@ class PagosService:
             "neto": round(ultimo.queda - deudas, 2),
             "intereses": round(sum(m.intereses for m in plan), 2),
         }
+
+
+#: Las claves de lo que se debe a una tarjeta o un préstamo. Su monto sale
+#: del saldo de la cuenta, así que lo que ya se pagó lo dice ese saldo.
+CLAVES_DE_DEUDA = ("exigible:", "tarjeta:", "parcialidad:")
+
+
+def es_de_deuda(clave: str) -> bool:
+    """
+    Si un concepto del plan es lo que se debe a una tarjeta o un préstamo.
+
+    No se marca «Pagado»: su monto se recalcula del saldo cada vez, y
+    marcarlo escondería también lo que se cargue después. Lo pagado se ve
+    al verificar el saldo de la cuenta (o al registrar el pago).
+    """
+    return clave.startswith(CLAVES_DE_DEUDA)
+
+
+def _cargos_pendientes(calendario: pd.DataFrame) -> list[dict[str, object]]:
+    """Los cargos fijos del calendario sin pagar, como filas de «Por pagar»."""
+    if calendario.empty:
+        return []
+    pendientes = calendario[
+        (calendario["estado"] != str(EstadoPago.PAGADO))
+        & ~calendario["en_sin_pagar"].astype(bool)
+    ]
+    return [
+        {
+            "concepto": cargo.servicio,
+            "origen": cargo.clase,
+            "cuenta": cargo.cuenta,
+            "monto": float(cargo.monto),
+            "fecha_limite": cargo.fecha,
+            "estado": cargo.estado,
+            "clave": f"fijo:{cargo.id}:{cargo.fecha}",
+            "cuenta_id": None,
+            "posponible": bool(cargo.posponible),
+            "tope": cargo.posponer_hasta,
+        }
+        for cargo in pendientes.itertuples()
+    ]
 
 
 def _saldos_de_tarjeta(exigibles: pd.DataFrame) -> list[dict[str, object]]:

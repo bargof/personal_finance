@@ -85,6 +85,10 @@ def escenario(db_path, pagos, patrimonio, ids_catalogo):
     return {"adeudo": adeudo, "tarjeta": ids_catalogo["tarjeta"]}
 
 
+def _renta(pagos) -> int:
+    return int(pagos.calendario(SEPTIEMBRE, HOY).iloc[0]["id"])
+
+
 def _del_mes(plan_mes, clave_empieza):
     return next(
         r for r in plan_mes.resoluciones if r.obligacion.clave.startswith(clave_empieza)
@@ -475,7 +479,7 @@ def test_el_resumen_junta_lo_que_se_decidio(pagos, escenario, fondo):
     pagos.decidir(SEPTIEMBRE, f"tarjeta:{escenario['tarjeta']}", "posponer")
     pagos.fijar_retiro(octubre, fondo, 1_500.0, hoy)
 
-    acciones = pagos.acciones_del_plan(pagos.plan(SEPTIEMBRE, hoy))
+    acciones = pagos.acciones_del_plan(pagos.plan(SEPTIEMBRE, hoy), hoy)
     por_accion = acciones.set_index("accion")
 
     assert por_accion.loc["Posponer", "mes"] == SEPTIEMBRE
@@ -622,7 +626,7 @@ def test_lo_simulado_aparece_en_las_acciones(pagos, fondo):
     pagos.crear_simulado("ingreso", "Aguinaldo", 7_300.0, 20, mes=date(2026, 12, 1))
     pagos.crear_simulado("aportacion", "Aportación ITAM", 2_491.58, 30, cuenta_id=fondo)
 
-    acciones = pagos.acciones_del_plan(pagos.plan(SEPTIEMBRE, hoy))
+    acciones = pagos.acciones_del_plan(pagos.plan(SEPTIEMBRE, hoy), hoy)
 
     assert (acciones["accion"] == "Aportación simulada al fondo").sum() == 3
     assert acciones[acciones["accion"] == "Ingreso simulado"]["concepto"].tolist() == [
@@ -748,3 +752,390 @@ def test_con_lo_planeado_un_mes_pasado_arranca_el_plan(pagos, escenario):
 def test_el_modo_de_los_meses_pasados_se_valida(pagos):
     with pytest.raises(ValueError, match="registros o con el plan"):
         pagos.fijar_meses_pasados("otro")
+
+
+def test_con_lo_registrado_se_pregunta_por_lo_del_mes_anterior(pagos, escenario):
+    """La renta del 25 de septiembre, sin pago registrado, llega a octubre."""
+    hoy = date(2026, 10, 10)
+    octubre = pagos.vista_del_plan(hoy).meses[0]
+    renta = _del_mes(octubre, f"fijo:{_renta(pagos)}:2026-09-25")
+
+    assert octubre.mes == date(2026, 10, 1)
+    assert renta.obligacion.del_mes_anterior
+    assert not _del_mes(
+        octubre, f"fijo:{_renta(pagos)}:2026-10-25"
+    ).obligacion.del_mes_anterior
+    # Con lo que hay hoy más la nómina del 30, que todavía no llega.
+    assert octubre.efectivo_inicial == pagos.resumen(date(2026, 10, 1), hoy).disponible
+    assert octubre.ingresos == 7_000.0
+
+
+def test_con_lo_planeado_no_se_pregunta_por_lo_anterior(pagos, escenario):
+    pagos.fijar_meses_pasados(PASADOS_PLAN)
+    meses = pagos.vista_del_plan(date(2026, 10, 10)).meses
+
+    assert not any(r.obligacion.del_mes_anterior for m in meses for r in m.resoluciones)
+
+
+@pytest.mark.parametrize(
+    ("dia", "verificado", "entra"),
+    [
+        # Antes de las dos quincenas: entran las dos.
+        (3, None, 3_000.0 + 7_000.0),
+        # La del 5 ya pasó, pero el último saldo verificado es del 1 de
+        # septiembre: lo disponible todavía no la trae, así que se suma.
+        (10, None, 3_000.0 + 7_000.0),
+        # Con el saldo verificado después del 5, ya está en lo disponible.
+        (10, 6, 7_000.0),
+        # Verificado el 6, la del 30 todavía no está en ese saldo.
+        (31, 6, 7_000.0),
+        (31, 31, 0.0),
+    ],
+)
+def test_una_quincena_que_ya_paso_esta_en_lo_disponible_si_se_verifico(
+    pagos, patrimonio, escenario, ids_catalogo, dia, verificado, entra
+):
+    """Sin registrarla, cuenta como recibida sólo si un saldo verificado la trae."""
+    pagos.crear_ingreso_fijo(concepto="Nómina · 1ª", monto=3_000.0, dia=5)
+    if verificado is not None:
+        patrimonio.verificar_saldo(
+            ids_catalogo["cuenta"], date(2026, 10, verificado), 6_000.0
+        )
+    octubre = pagos.plan(date(2026, 10, 1), date(2026, 10, dia))[0]
+
+    assert octubre.ingresos == entra
+
+
+def test_lo_marcado_pagado_no_usa_el_dinero_del_mes(pagos, escenario):
+    hoy = date(2026, 10, 10)
+    clave = f"fijo:{_renta(pagos)}:2026-09-25"
+    antes = pagos.vista_del_plan(hoy).meses[0]
+    pagos.decidir(date(2026, 10, 1), clave, "pagado")
+    octubre = pagos.vista_del_plan(hoy).meses[0]
+
+    renta = _del_mes(octubre, clave)
+    assert renta.ya_pagado
+    assert renta.pagado == renta.pospuesto == renta.falta == 0.0
+    # Los 3,000 que ya no salen alcanzan para lo que antes se posponía.
+    assert octubre.pospuesto < antes.pospuesto
+
+
+def test_un_cargo_pagado_lo_esta_en_cualquier_mes(pagos, escenario):
+    """Marcado en un mes, la renta de esa fecha no se vuelve a pedir."""
+    clave = f"fijo:{_renta(pagos)}:2026-10-25"
+    pagos.decidir(date(2026, 11, 1), clave, "pagado")
+    octubre = pagos.plan(SEPTIEMBRE, HOY)[1]
+
+    assert _del_mes(octubre, clave).ya_pagado
+
+
+def test_lo_pagado_aparece_en_las_acciones(pagos, escenario):
+    pagos.decidir(SEPTIEMBRE, f"fijo:{_renta(pagos)}:2026-09-25", "pagado")
+    acciones = pagos.acciones_del_plan(pagos.plan(SEPTIEMBRE, HOY), HOY)
+    pagado = acciones[acciones["accion"] == "Ya pagado"]
+
+    assert pagado["monto"].tolist() == [3_000.0]
+
+
+@pytest.mark.parametrize("prefijo", ["tarjeta", "exigible", "parcialidad"])
+def test_una_deuda_no_se_marca_pagada(pagos, escenario, prefijo):
+    """Lo pagado de una deuda lo dice su saldo, que se recalcula cada vez."""
+    with pytest.raises(ValueError, match="verifica el saldo"):
+        pagos.decidir(SEPTIEMBRE, f"{prefijo}:{escenario['tarjeta']}", "pagado")
+
+
+def test_verificar_el_saldo_de_un_adeudo_descuenta_lo_exigible(
+    pagos, patrimonio, adeudo_acumulado
+):
+    """
+    Pagar el adeudo sin registrar el movimiento, y sólo verificar su saldo.
+
+    La deuda bajó 8,000: eso se pagó, y lo exigible baja lo mismo. Antes
+    sólo contaban los movimientos, así que seguía pidiendo los 16,000.
+    """
+    hoy = date(2026, 11, 16)
+    antes = _exigible(patrimonio, adeudo_acumulado, hoy)
+    patrimonio.verificar_saldo(adeudo_acumulado, hoy, 57_978.45 - 8_000.0)
+    despues = _exigible(patrimonio, adeudo_acumulado, hoy)
+
+    assert antes["pendiente"] == 16_000.0
+    assert despues["abonado"] == 8_000.0
+    assert despues["pendiente"] == 8_000.0
+    adeudo = _del_mes(pagos.plan(date(2026, 11, 1), hoy)[0], "exigible:")
+    assert adeudo.obligacion.monto == 8_000.0
+
+
+def test_un_saldo_que_sube_no_cuenta_como_abono(patrimonio, adeudo_acumulado):
+    hoy = date(2026, 11, 16)
+    patrimonio.verificar_saldo(adeudo_acumulado, hoy, 60_000.0)
+
+    assert _exigible(patrimonio, adeudo_acumulado, hoy)["pendiente"] == 16_000.0
+
+
+def test_lo_abonado_despues_de_decidir_una_parte_cuenta_para_ella(
+    pagos, patrimonio, escenario
+):
+    """
+    Decidí pagar 1,000 de la tarjeta cuando debía 4,000; pagué y verifiqué.
+
+    Ahora debe 2,500: ya se abonaron 1,500, que cubren la parte decidida.
+    El plan no debe pedir los 1,000 otra vez.
+    """
+    hoy = date(2026, 9, 20)
+    clave = f"tarjeta:{escenario['tarjeta']}"
+    pagos.decidir(SEPTIEMBRE, clave, "parcial", 1_000.0, base=4_000.0)
+    patrimonio.verificar_saldo(escenario["tarjeta"], hoy, 2_500.0)
+
+    tarjeta = _del_mes(pagos.vista_del_plan(hoy).meses[0], "tarjeta:")
+
+    assert tarjeta.obligacion.monto == 2_500.0
+    assert tarjeta.pagado == 0.0
+    assert tarjeta.pospuesto == 2_500.0
+    assert "ya abonaste 1,500.00" in tarjeta.razon
+
+
+def test_lo_abonado_descuenta_solo_lo_que_cubre(pagos, patrimonio, escenario):
+    """Decidí pagar 1,000; sólo se abonaron 400: faltan 600 de esa parte."""
+    hoy = date(2026, 9, 20)
+    clave = f"tarjeta:{escenario['tarjeta']}"
+    pagos.decidir(SEPTIEMBRE, clave, "parcial", 1_000.0, base=4_000.0)
+    patrimonio.verificar_saldo(escenario["tarjeta"], hoy, 3_600.0)
+
+    tarjeta = _del_mes(pagos.vista_del_plan(hoy).meses[0], "tarjeta:")
+
+    assert tarjeta.pagado == 600.0
+    assert tarjeta.pospuesto == 3_000.0
+
+
+def test_una_parte_decidida_sin_base_no_cambia(pagos, patrimonio, escenario):
+    """Lo decidido antes de guardar la base se queda como estaba."""
+    hoy = date(2026, 9, 20)
+    clave = f"tarjeta:{escenario['tarjeta']}"
+    pagos.decidir(SEPTIEMBRE, clave, "parcial", 1_000.0)
+    patrimonio.verificar_saldo(escenario["tarjeta"], hoy, 2_500.0)
+
+    tarjeta = _del_mes(pagos.vista_del_plan(hoy).meses[0], "tarjeta:")
+
+    assert tarjeta.pagado == 1_000.0
+
+
+def test_una_parcialidad_pagada_no_borra_lo_exigible(pagos, adeudo_acumulado, db_path):
+    """
+    Marcada pagada la parcialidad de octubre —un dato viejo, de antes de que
+    eso se prohibiera—, al llegar octubre no esconde los 12,000 exigibles.
+    """
+    PlanRepository(db_path).guardar_ajuste(
+        date(2026, 10, 1), f"parcialidad:{adeudo_acumulado}:2026-10", "pagado", None
+    )
+    adeudo = _del_mes(pagos.plan(date(2026, 10, 1), date(2026, 10, 5))[0], "exigible:")
+
+    assert not adeudo.ya_pagado
+    assert adeudo.obligacion.monto == 12_000.0
+
+
+def test_con_lo_planeado_el_plan_arranca_en_el_mes_anterior(pagos, escenario):
+    pagos.fijar_meses_pasados(PASADOS_PLAN)
+    vista = pagos.vista_del_plan(date(2026, 10, 10))
+
+    assert not vista.con_lo_registrado
+    assert vista.desde == SEPTIEMBRE
+    assert vista.meses[0].mes == SEPTIEMBRE
+    # Desde su día 1: con lo que había y con la nómina por recibir.
+    assert vista.meses[0].efectivo_inicial == 6_000.0
+    assert vista.meses[0].ingresos == 7_000.0
+    # Octubre hereda lo que dejó la simulación, no lo que hay hoy.
+    assert vista.meses[1].efectivo_inicial == vista.meses[0].queda
+
+
+def test_visto_desde_antes_no_cuenta_lo_registrado_despues(
+    pagos, escenario, db_path, ids_catalogo
+):
+    """Desde el 1 de septiembre, la renta y la nómina de ese mes aún no pasan."""
+    movimientos = MovimientosService(MovimientosRepository(db_path))
+    movimientos.registrar(
+        fecha=date(2026, 9, 25),
+        tipo=TipoMovimiento.GASTO,
+        monto=3_000.0,
+        categoria_id=ids_catalogo["vivienda"],
+        cuenta_id=ids_catalogo["cuenta"],
+        descripcion="Renta",
+    )
+    movimientos.registrar(
+        fecha=date(2026, 9, 30),
+        tipo=TipoMovimiento.INGRESO,
+        monto=7_000.0,
+        categoria_id=ids_catalogo["sueldo"],
+        cuenta_id=ids_catalogo["cuenta"],
+        descripcion="NOMINA",
+    )
+
+    septiembre = pagos.plan(SEPTIEMBRE, SEPTIEMBRE)[0]
+
+    assert _del_mes(septiembre, "fijo:").obligacion.monto == 3_000.0
+    assert septiembre.efectivo_inicial == 6_000.0
+    assert septiembre.ingresos == 7_000.0
+
+
+def test_lo_decidido_para_una_parcialidad_vale_cuando_llega_su_mes(
+    pagos, adeudo_acumulado
+):
+    """En octubre, la parcialidad de octubre ya es parte de lo exigible."""
+    octubre = date(2026, 10, 1)
+    clave = f"parcialidad:{adeudo_acumulado}:2026-10"
+    planeado = pagos.plan(SEPTIEMBRE, date(2026, 9, 30))[1]
+    assert any(r.obligacion.clave == clave for r in planeado.resoluciones)
+
+    pagos.decidir(octubre, clave, "posponer")
+    adeudo = _del_mes(pagos.plan(octubre, date(2026, 10, 5))[0], "exigible:")
+
+    assert adeudo.manual
+    assert adeudo.pospuesto == adeudo.obligacion.monto
+
+
+# ── Gastos planeados ─────────────────────────────────────
+
+
+def test_un_gasto_planeado_entra_a_su_mes(pagos, escenario):
+    antes = pagos.plan(SEPTIEMBRE, HOY)
+    pagos.planear_gasto(date(2026, 11, 15), "Viaje", 1_500.0)
+    despues = pagos.plan(SEPTIEMBRE, HOY)
+
+    noviembre = next(m for m in despues if m.mes == date(2026, 11, 1))
+    viaje = next(r for r in noviembre.resoluciones if r.obligacion.concepto == "Viaje")
+    assert viaje.obligacion.origen == "Gasto planeado"
+    assert viaje.pagado == 1_500.0
+    # Los meses de antes no cambian; noviembre cierra con 1,500 menos.
+    assert despues[0].balance == antes[0].balance
+    assert noviembre.balance == pytest.approx(
+        next(m for m in antes if m.mes == date(2026, 11, 1)).balance - 1_500.0
+    )
+
+
+def test_un_gasto_planeado_no_se_pospone_solo(pagos, escenario):
+    """Sin dinero para él, falta: se ve lo que costaría hacerlo."""
+    pagos.planear_gasto(SEPTIEMBRE, "Laptop", 50_000.0)
+    septiembre = pagos.plan(SEPTIEMBRE, HOY)[0]
+    laptop = next(
+        r for r in septiembre.resoluciones if r.obligacion.concepto == "Laptop"
+    )
+
+    assert laptop.pospuesto == 0.0
+    assert laptop.falta > 0
+
+
+def test_un_gasto_planeado_se_puede_pagar_en_parte(pagos, escenario):
+    gasto = pagos.planear_gasto(SEPTIEMBRE, "Regalo", 1_000.0)
+    pagos.decidir(SEPTIEMBRE, f"planeado:{gasto}", "parcial", 400.0)
+    septiembre = pagos.plan(SEPTIEMBRE, HOY)[0]
+    regalo = next(
+        r for r in septiembre.resoluciones if r.obligacion.concepto == "Regalo"
+    )
+
+    assert regalo.pagado == 400.0
+    assert regalo.pospuesto == 600.0
+
+
+def test_los_gastos_planeados_aparecen_en_las_acciones(pagos, escenario):
+    pagos.planear_gasto(date(2026, 10, 1), "Viaje", 1_500.0)
+    acciones = pagos.acciones_del_plan(pagos.plan(SEPTIEMBRE, HOY), HOY)
+    planeados = acciones[acciones["accion"] == "Gasto planeado"]
+
+    assert planeados[["mes", "concepto", "monto"]].values.tolist() == [
+        [date(2026, 10, 1), "Viaje", 1_500.0]
+    ]
+
+
+def test_quitar_un_gasto_planeado(pagos):
+    gasto = pagos.planear_gasto(SEPTIEMBRE, "Viaje", 1_500.0)
+    pagos.planear_gasto(date(2026, 10, 1), "Regalo", 500.0)
+    pagos.quitar_gasto_planeado(gasto)
+
+    assert pagos.gastos_planeados(SEPTIEMBRE).empty
+    assert pagos.gastos_planeados()["concepto"].tolist() == ["Regalo"]
+
+
+@pytest.mark.parametrize(
+    ("concepto", "monto", "mensaje"),
+    [(" ", 100.0, "descripción"), ("Viaje", 0.0, "positivo")],
+)
+def test_un_gasto_planeado_se_valida(pagos, concepto, monto, mensaje):
+    with pytest.raises(ValueError, match=mensaje):
+        pagos.planear_gasto(SEPTIEMBRE, concepto, monto)
+
+
+# ── Un cargo fijo que se cobra a una tarjeta ─────────────
+
+
+@pytest.fixture
+def cargo_a_tarjeta(db_path, patrimonio, ids_catalogo):
+    """Una suscripción de 75 que se cobra a la tarjeta el día 6."""
+    catalogos = CatalogosRepository(db_path)
+    patrimonio.verificar_saldo(ids_catalogo["tarjeta"], date(2026, 11, 1), 500.0)
+    return SuscripcionesService(SuscripcionesRepository(db_path), catalogos).crear(
+        servicio="Música",
+        costo_por_cobro=75.0,
+        categoria_id=ids_catalogo["vivienda"],
+        cuenta_id=ids_catalogo["tarjeta"],
+        proximo_cobro=date(2026, 11, 6),
+    )
+
+
+def _cargo(pagos, cargo_id, hoy):
+    calendario = pagos.calendario(date(2026, 11, 1), hoy)
+    return calendario[calendario["id"] == cargo_id].iloc[0]
+
+
+def test_un_cargo_a_tarjeta_sin_verificarla_se_sigue_pidiendo(pagos, cargo_a_tarjeta):
+    hoy = date(2026, 11, 16)
+
+    assert _cargo(pagos, cargo_a_tarjeta, hoy)["estado"] == "Vencido"
+    claves = set(pagos.por_pagar(date(2026, 11, 1), hoy, detalle=True)["clave"])
+    assert f"fijo:{cargo_a_tarjeta}:2026-11-06" in claves
+
+
+def test_un_cargo_a_tarjeta_ya_viene_en_su_saldo_verificado(
+    pagos, patrimonio, ids_catalogo, cargo_a_tarjeta
+):
+    """
+    La tarjeta se verificó después del cobro: el saldo ya trae los 75.
+
+    Se pagan con «Resto del saldo»; pedirlos también aparte los contaría
+    dos veces.
+    """
+    hoy = date(2026, 11, 16)
+    patrimonio.verificar_saldo(ids_catalogo["tarjeta"], hoy, 575.0)
+
+    cargo = _cargo(pagos, cargo_a_tarjeta, hoy)
+    assert cargo["estado"] == "Pagado"
+    assert cargo["pagado_el"] == date(2026, 11, 6)
+    por_pagar = pagos.por_pagar(date(2026, 11, 1), hoy, detalle=True)
+    assert f"fijo:{cargo_a_tarjeta}:2026-11-06" not in set(por_pagar["clave"])
+    assert por_pagar["monto"].sum() == pytest.approx(575.0)
+
+
+def test_verificar_la_tarjeta_antes_del_cobro_no_lo_paga(
+    pagos, patrimonio, ids_catalogo, cargo_a_tarjeta
+):
+    patrimonio.verificar_saldo(ids_catalogo["tarjeta"], date(2026, 11, 5), 500.0)
+
+    assert _cargo(pagos, cargo_a_tarjeta, date(2026, 11, 16))["estado"] == "Vencido"
+
+
+def test_un_cargo_de_debito_no_se_da_por_pagado_al_verificar(
+    db_path, pagos, patrimonio, ids_catalogo
+):
+    """El saldo de una cuenta de débito no dice qué se pagó con él."""
+    cargo_id = SuscripcionesService(
+        SuscripcionesRepository(db_path), CatalogosRepository(db_path)
+    ).crear(
+        servicio="Renta",
+        costo_por_cobro=3_000.0,
+        categoria_id=ids_catalogo["vivienda"],
+        cuenta_id=ids_catalogo["cuenta"],
+        proximo_cobro=date(2026, 11, 6),
+        clase=ClaseCargo.GASTO_FIJO,
+    )
+    hoy = date(2026, 11, 16)
+    patrimonio.verificar_saldo(ids_catalogo["cuenta"], hoy, 1_000.0)
+
+    assert _cargo(pagos, cargo_id, hoy)["estado"] == "Vencido"

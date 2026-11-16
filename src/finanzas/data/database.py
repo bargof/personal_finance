@@ -98,11 +98,24 @@ CREATE TABLE IF NOT EXISTS plan_simulados (
     cuenta_id INTEGER REFERENCES cuentas(id) ON DELETE CASCADE
 );
 
+-- Un gasto que sólo existe en el plan, para ver cómo quedaría: una
+-- descripción y un monto en un mes. Nunca se registra como movimiento.
+CREATE TABLE IF NOT EXISTS plan_gastos (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    mes       TEXT    NOT NULL,
+    concepto  TEXT    NOT NULL,
+    monto     REAL    NOT NULL CHECK (monto > 0)
+);
+
 CREATE TABLE IF NOT EXISTS plan_pagos (
     mes      TEXT NOT NULL,
     clave    TEXT NOT NULL,
-    decision TEXT NOT NULL CHECK (decision IN ('pagar', 'parcial', 'posponer')),
+    decision TEXT NOT NULL
+             CHECK (decision IN ('pagar', 'parcial', 'posponer', 'pagado')),
     monto    REAL,
+    -- Lo que se debía del concepto cuando se decidió pagar una parte en
+    -- el mes en curso: si después baja porque se pagó, eso ya cuenta.
+    base     REAL,
     PRIMARY KEY (mes, clave)
 );
 
@@ -855,6 +868,7 @@ _COLUMNAS_NUEVAS: tuple[tuple[str, str, str], ...] = (
         "INTEGER NOT NULL DEFAULT 0 CHECK (posponible IN (0, 1))",
     ),
     ("suscripciones", "posponer_hasta", "TEXT"),
+    ("plan_pagos", "base", "REAL"),
 )
 
 #: Columnas que cambiaron de nombre porque cambiaron de significado.
@@ -984,6 +998,43 @@ _MIGRACIONES_DATOS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 
 
+def _ampliar_decisiones(conexion: sqlite3.Connection) -> bool:
+    """
+    Deja que `plan_pagos` guarde la decisión «pagado».
+
+    SQLite no cambia el CHECK de una tabla que ya existe: se rehace con el
+    del esquema y se copian sus filas. Sólo si la tabla aún no la admite.
+    """
+    fila = conexion.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'plan_pagos'"
+    ).fetchone()
+    if fila is None or "'pagado'" in fila["sql"]:
+        return False
+
+    tenia_base = "base" in _columnas_de(conexion, "plan_pagos")
+    conexion.execute("ALTER TABLE plan_pagos RENAME TO plan_pagos_anterior")
+    conexion.execute(
+        """
+        CREATE TABLE plan_pagos (
+            mes      TEXT NOT NULL,
+            clave    TEXT NOT NULL,
+            decision TEXT NOT NULL
+                     CHECK (decision IN ('pagar', 'parcial', 'posponer', 'pagado')),
+            monto    REAL,
+            base     REAL,
+            PRIMARY KEY (mes, clave)
+        )
+        """
+    )
+    columnas = "mes, clave, decision, monto" + (", base" if tenia_base else "")
+    conexion.execute(
+        f"INSERT INTO plan_pagos ({columnas}) "
+        f"SELECT {columnas} FROM plan_pagos_anterior"
+    )
+    conexion.execute("DROP TABLE plan_pagos_anterior")
+    return True
+
+
 def _columnas_de(conexion: sqlite3.Connection, tabla: str) -> set[str]:
     """Devuelve los nombres de columna de una tabla existente."""
     filas = conexion.execute(f"PRAGMA table_info({tabla})").fetchall()
@@ -1029,6 +1080,9 @@ def aplicar_migraciones(db_path: Path | str | None = None) -> list[str]:
                     )
 
             aplicadas.append(f"{tabla}.{columna}")
+
+        if _ampliar_decisiones(conexion):
+            aplicadas.append("plan_pagos.decision: pagado")
 
         for nombre, sentencia, requiere in _MIGRACIONES_DATOS:
             faltan = [

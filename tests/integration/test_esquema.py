@@ -562,3 +562,72 @@ def test_un_relleno_no_tumba_una_base_a_la_que_le_falta_su_columna(tmp_path):
     assert fila["descripcion_banco"] == ""
     # El relleno que sí podía correr, corrió.
     assert fila["fecha_pago"] == "2026-07-01"
+
+
+def test_la_tabla_de_decisiones_admite_pagado_sin_perder_lo_guardado(tmp_path):
+    """Una base de antes, con el CHECK viejo, se rehace al migrar."""
+    ruta = str(tmp_path / "vieja.db")
+    preparar_base(ruta)
+    with connect(ruta) as conexion:
+        conexion.execute("DROP TABLE plan_pagos")
+        conexion.execute(
+            """
+            CREATE TABLE plan_pagos (
+                mes      TEXT NOT NULL,
+                clave    TEXT NOT NULL,
+                decision TEXT NOT NULL
+                         CHECK (decision IN ('pagar', 'parcial', 'posponer')),
+                monto    REAL,
+                PRIMARY KEY (mes, clave)
+            )
+            """
+        )
+        conexion.execute(
+            "INSERT INTO plan_pagos VALUES ('2026-10', 'tarjeta:1', 'parcial', 400)"
+        )
+
+    preparar_base(ruta)
+
+    with connect(ruta) as conexion:
+        conexion.execute(
+            "INSERT INTO plan_pagos (mes, clave, decision, monto) "
+            "VALUES ('2026-10', 'fijo:1:2026-10-01', 'pagado', NULL)"
+        )
+        filas = conexion.execute(
+            "SELECT clave, decision, monto FROM plan_pagos ORDER BY clave"
+        ).fetchall()
+    assert [tuple(f) for f in filas] == [
+        ("fijo:1:2026-10-01", "pagado", None),
+        ("tarjeta:1", "parcial", 400.0),
+    ]
+
+
+def test_la_base_de_una_decision_sobrevive_al_rehacer_la_tabla(tmp_path):
+    """Con la columna `base` ya añadida y el CHECK viejo, no se pierde al migrar."""
+    ruta = str(tmp_path / "vieja.db")
+    preparar_base(ruta)
+    with connect(ruta) as conexion:
+        conexion.execute("DROP TABLE plan_pagos")
+        conexion.execute(
+            """
+            CREATE TABLE plan_pagos (
+                mes      TEXT NOT NULL,
+                clave    TEXT NOT NULL,
+                decision TEXT NOT NULL
+                         CHECK (decision IN ('pagar', 'parcial', 'posponer')),
+                monto    REAL,
+                base     REAL,
+                PRIMARY KEY (mes, clave)
+            )
+            """
+        )
+        conexion.execute(
+            "INSERT INTO plan_pagos VALUES ('2026-10', 'tarjeta:1', 'parcial', 400, "
+            "4000)"
+        )
+
+    preparar_base(ruta)
+
+    with connect(ruta) as conexion:
+        fila = conexion.execute("SELECT monto, base FROM plan_pagos").fetchone()
+    assert tuple(fila) == (400.0, 4_000.0)

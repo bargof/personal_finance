@@ -26,20 +26,48 @@ class PlanRepository:
 
         return {fila["clave"]: (fila["decision"], fila["monto"]) for fila in filas}
 
+    def claves_pagadas(self) -> set[str]:
+        """Las claves que se marcaron como ya pagadas, en cualquier mes."""
+        with connect(self._db_path) as conexion:
+            filas = conexion.execute(
+                "SELECT DISTINCT clave FROM plan_pagos WHERE decision = 'pagado'"
+            ).fetchall()
+        return {fila["clave"] for fila in filas}
+
+    def bases(self, mes: date) -> dict[str, float]:
+        """
+        Lo que se debía de cada concepto al decidir pagar una parte en el mes.
+
+        Sólo las decisiones que lo guardaron: las tomadas en el mes en curso.
+        """
+        with connect(self._db_path) as conexion:
+            filas = conexion.execute(
+                "SELECT clave, base FROM plan_pagos WHERE mes = ? AND base IS NOT NULL",
+                (_mes(mes),),
+            ).fetchall()
+
+        return {fila["clave"]: float(fila["base"]) for fila in filas}
+
     def guardar_ajuste(
-        self, mes: date, clave: str, decision: str, monto: float | None
+        self,
+        mes: date,
+        clave: str,
+        decision: str,
+        monto: float | None,
+        base: float | None = None,
     ) -> None:
         """Crea o reemplaza la decisión sobre un concepto del mes."""
         with connect(self._db_path) as conexion:
             conexion.execute(
                 """
-                INSERT INTO plan_pagos (mes, clave, decision, monto)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO plan_pagos (mes, clave, decision, monto, base)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(mes, clave) DO UPDATE SET
                     decision = excluded.decision,
-                    monto = excluded.monto
+                    monto = excluded.monto,
+                    base = excluded.base
                 """,
-                (_mes(mes), clave, decision, monto),
+                (_mes(mes), clave, decision, monto, base),
             )
 
     def quitar_ajuste(self, mes: date, clave: str) -> None:
@@ -112,6 +140,28 @@ class PlanRepository:
         """Quita un ingreso o una aportación simulados."""
         with connect(self._db_path) as conexion:
             conexion.execute("DELETE FROM plan_simulados WHERE id = ?", (simulado_id,))
+
+    def gastos(self) -> list[dict[str, object]]:
+        """Los gastos planeados, por mes y en el orden en que se dieron."""
+        with connect(self._db_path) as conexion:
+            filas = conexion.execute(
+                "SELECT id, mes, concepto, monto FROM plan_gastos ORDER BY mes, id"
+            ).fetchall()
+        return [dict(fila) for fila in filas]
+
+    def crear_gasto(self, mes: date, concepto: str, monto: float) -> int:
+        """Planea un gasto en un mes."""
+        with connect(self._db_path) as conexion:
+            cursor = conexion.execute(
+                "INSERT INTO plan_gastos (mes, concepto, monto) VALUES (?, ?, ?)",
+                (_mes(mes), concepto, monto),
+            )
+            return int(cursor.lastrowid)
+
+    def eliminar_gasto(self, gasto_id: int) -> None:
+        """Quita un gasto planeado."""
+        with connect(self._db_path) as conexion:
+            conexion.execute("DELETE FROM plan_gastos WHERE id = ?", (gasto_id,))
 
     def valor(self, clave: str) -> str | None:
         """Lee un valor suelto de `configuracion`, o None si no está."""

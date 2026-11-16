@@ -36,26 +36,8 @@ hoy = date.today()
 
 st.title("Pagos del mes")
 
-
-def _desplazar(base: date, meses: int) -> date:
-    """El primer día del mes que queda `meses` antes o después de `base`."""
-    indice = base.year * 12 + base.month - 1 + meses
-    return date(indice // 12, indice % 12 + 1, 1)
-
-
-opciones_mes = {nombre_mes(m): m for m in (_desplazar(hoy, d) for d in (-1, 0, 1, 2))}
-cabecera = st.columns([1, 3])
-with cabecera[0]:
-    elegido = st.selectbox(
-        "Mes",
-        list(opciones_mes),
-        index=1,
-        help=(
-            "Cambia los cargos fijos y el ingreso. Lo exigible y lo sin pagar "
-            "son de hoy."
-        ),
-    )
-mes = opciones_mes[elegido]
+mes = date(hoy.year, hoy.month, 1)
+elegido = nombre_mes(mes)
 
 # Un mes que ya pasó puede contarse con lo que de verdad pasó o con lo que
 # se había planeado. Se guarda: es una forma de trabajar, no de este clic.
@@ -63,20 +45,20 @@ CON_REGISTROS = "Con lo registrado"
 CON_PLAN = "Con lo planeado"
 MODO_DE = {CON_REGISTROS: PASADOS_REGISTROS, CON_PLAN: PASADOS_PLAN}
 modo_guardado = servicios.pagos.meses_pasados()
-with cabecera[1]:
-    modo_elegido = st.segmented_control(
-        "Meses que ya pasaron, en el plan",
-        list(MODO_DE),
-        default=next(k for k, v in MODO_DE.items() if v == modo_guardado),
-        key="plan_meses_pasados",
-        help=(
-            "Con lo registrado, el plan arranca en el mes en curso con lo que de "
-            "verdad tienes y debes hoy: lo que pasó o no en los meses anteriores "
-            "ya está en tus saldos. Con lo planeado, si eliges un mes que ya "
-            "pasó, el plan arranca ahí con lo que decidiste para ese mes, y los "
-            "siguientes heredan esa simulación."
-        ),
-    )
+modo_elegido = st.segmented_control(
+    "El plan, con",
+    list(MODO_DE),
+    default=next(k for k, v in MODO_DE.items() if v == modo_guardado),
+    key="plan_meses_pasados",
+    help=(
+        "Con lo registrado, el plan arranca este mes con lo que de verdad hay "
+        "hoy en tus cuentas: lo que falta por recibir no se usa para pagar "
+        "hasta el mes siguiente, y el mes anterior se ve sólo para comparar. "
+        "Con lo planeado, el plan arranca en el mes anterior como lo "
+        "planeaste, con todo lo que esperabas recibir, y este mes y los "
+        "siguientes heredan esa simulación."
+    ),
+)
 if modo_elegido is not None and MODO_DE[modo_elegido] != modo_guardado:
     servicios.pagos.fijar_meses_pasados(MODO_DE[modo_elegido])
     invalidar_datos()
@@ -91,12 +73,10 @@ st.caption(
 )
 
 # El plan se arma una vez: las cifras de arriba siguen sus decisiones del
-# mes, y la pestaña del plan lo dibuja completo. Si el plan arranca en otro
-# mes —uno pasado, contado con los registros—, las cifras son sólo las del
-# mes elegido.
-plan = servicios.pagos.plan(mes, hoy)
-del_mes_elegido = plan[0] if plan and plan[0].mes == mes else None
-resumen, pendientes = cifras_del_mes(mes, plan_mes=del_mes_elegido)
+# mes, y la pestaña del plan lo dibuja completo.
+vista = servicios.pagos.vista_del_plan(hoy)
+del_mes_actual = next((m for m in vista.meses if m.mes == mes), None)
+resumen, pendientes = cifras_del_mes(mes, plan_mes=del_mes_actual)
 
 pestana_debes, pestana_plan, pestana_ingresos = st.tabs(
     ["Lo que debes", "Plan hasta diciembre", "Ingresos fijos"]
@@ -132,7 +112,8 @@ with pestana_debes:
             st.caption(
                 "Lo vencido va primero. Un gasto sin pagar se liquida marcándolo como "
                 "pagado en **Movimientos**; lo exigible de una deuda baja solo al "
-                "registrar el traspaso a esa cuenta."
+                "registrar el traspaso a esa cuenta o al verificar en **Patrimonio** "
+                "un saldo menor."
             )
 
     # ── Gastos fijos y deudas ────────────────────────────────
@@ -243,7 +224,8 @@ with pestana_debes:
                 st.caption(
                     "Un cargo cuenta como pagado cuando hay un gasto confirmado de su "
                     "categoría —o que lo nombra— por un monto parecido, cerca de su "
-                    "fecha."
+                    "fecha. Si se cobra a una tarjeta de crédito, basta con verificar "
+                    "el saldo de la tarjeta ese día o después: ya viene en ese saldo."
                 )
 
     with derecha:
@@ -287,7 +269,7 @@ with pestana_debes:
                     st.caption("Se captura y corrige en **Patrimonio → Por pagar**.")
 
 with pestana_plan:
-    dibujar_plan(mes, hoy, plan)
+    dibujar_plan(vista, hoy)
 
 with pestana_ingresos:
     # ── Ingresos fijos ───────────────────────────────────────

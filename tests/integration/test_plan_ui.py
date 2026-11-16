@@ -10,6 +10,7 @@ from streamlit.testing.v1 import AppTest
 from finanzas.application.services.catalogos_service import CatalogosService
 from finanzas.application.services.pagos_service import PagosService
 from finanzas.application.services.patrimonio_service import PatrimonioService
+from finanzas.application.services.suscripciones_service import SuscripcionesService
 from finanzas.config.settings import settings
 from finanzas.data.seed import preparar_base
 
@@ -122,7 +123,7 @@ def test_se_puede_decidir_en_un_mes_siguiente(con_tarjeta):
     selector.set_value("Posponer").run()
 
     meses = next(s for s in prueba.segmented_control if s.label == "Mes")
-    siguiente = meses.options[1]
+    siguiente = meses.options[meses.options.index(meses.value) + 1]
     meses.set_value(siguiente).run()
     assert not prueba.exception, [str(e) for e in prueba.exception]
 
@@ -146,7 +147,7 @@ def test_simular_un_retiro_del_fondo(con_tarjeta):
 
     prueba = _pagina()
     meses = next(s for s in prueba.segmented_control if s.label == "Mes")
-    meses.set_value(meses.options[1]).run()
+    meses.set_value(meses.options[meses.options.index(meses.value) + 1]).run()
 
     campo = next(
         n for n in prueba.number_input if n.label == "Retirar de Fondo de ahorro"
@@ -214,3 +215,93 @@ def test_pagar_una_parte_de_algo_que_no_se_pospone_mueve_las_cifras(con_tarjeta)
     assert cifra("Vas a pagar") != antes
     pospones = next(m for m in prueba.metric if m.label.startswith("Pospones"))
     assert pospones.value == "$2,000"
+
+
+def test_planear_un_gasto_lo_pone_en_el_mes(con_tarjeta):
+    prueba = _pagina()
+    antes = _cierre(prueba)
+
+    mes = date.today().replace(day=1)
+    prueba.text_input(key=f"gasto_planeado_concepto_{mes:%Y-%m}").set_value("Viaje")
+    prueba.number_input(key=f"gasto_planeado_monto_{mes:%Y-%m}").set_value(1_500.0)
+    next(b for b in prueba.button if b.label == "Agregar al plan").click().run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+    assert PagosService().gastos_planeados(mes)["concepto"].tolist() == ["Viaje"]
+    assert _cierre(prueba) != antes
+    assert any("**Viaje**" in m.value for m in prueba.markdown)
+
+
+def test_arriba_ya_no_se_elige_el_mes(con_tarjeta):
+    prueba = _pagina()
+
+    assert not [s for s in prueba.selectbox if s.label == "Mes"]
+
+
+def test_lo_del_mes_anterior_sin_pago_se_pregunta(con_tarjeta):
+    hoy = date.today()
+    indice = hoy.year * 12 + hoy.month - 2
+    anterior = date(indice // 12, indice % 12 + 1, 1)
+    SuscripcionesService().crear(
+        servicio="Gimnasio",
+        costo_por_cobro=500.0,
+        proximo_cobro=anterior.replace(day=15),
+        clase="Gasto fijo",
+    )
+
+    prueba = _pagina()
+    meses = next(s for s in prueba.segmented_control if s.label == "Mes")
+
+    # Con lo registrado arranca en el mes en curso.
+    assert meses.value == meses.options[0]
+    assert any(m.value.startswith("**¿Ya pagaste esto de") for m in prueba.markdown)
+    assert any(m.value.startswith("**Gimnasio**") for m in prueba.markdown)
+
+
+def test_una_tarjeta_no_se_marca_pagada(con_tarjeta):
+    """Lo pagado de una tarjeta lo dice su saldo: se verifica, no se marca."""
+    prueba = _pagina()
+    selector = next(s for s in prueba.segmented_control if s.label == "Qué hacer")
+
+    assert "Pagado" not in selector.options
+    assert any("Verifica el saldo de la cuenta" in c.value for c in prueba.caption)
+
+
+def test_marcar_pagado_lo_saca_de_lo_que_pagas(con_tarjeta):
+    hoy = date.today()
+    SuscripcionesService().crear(
+        servicio="Gimnasio",
+        costo_por_cobro=500.0,
+        proximo_cobro=date(hoy.year, hoy.month, min(hoy.day + 1, 28)),
+        clase="Gasto fijo",
+    )
+    prueba = _pagina()
+    antes = next(m for m in prueba.metric if m.label == "Vas a pagar").value
+    gimnasio = next(
+        s
+        for s in prueba.segmented_control
+        if s.label == "Qué hacer" and "Pagado" in s.options
+    )
+
+    gimnasio.set_value("Pagado").run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+    mes = hoy.replace(day=1)
+    decididas = PagosService().decisiones(mes)
+    assert [d for d, _ in decididas.values()] == ["pagado"]
+    assert next(m for m in prueba.metric if m.label == "Vas a pagar").value != antes
+
+
+def test_una_parte_decidida_hoy_guarda_lo_que_se_debia(con_tarjeta):
+    """Así lo que se abone después cuenta para esa parte."""
+    prueba = _pagina()
+    selector = next(s for s in prueba.segmented_control if s.label == "Qué hacer")
+    selector.set_value("Pagar una parte").run()
+    campo = next(n for n in prueba.number_input if n.label == "Cuánto pagas ahora")
+    campo.set_value(1_500.0).run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+    from finanzas.data.repositories.plan_repository import PlanRepository
+
+    mes = date.today().replace(day=1)
+    assert PlanRepository().bases(mes) == {f"tarjeta:{con_tarjeta}": 4_000.0}

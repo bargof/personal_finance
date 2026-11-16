@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -339,7 +339,10 @@ class PatrimonioService:
            que haya quedado sin pagar del ciclo anterior.
 
         Los abonos a la cuenta dentro del ciclo lo descuentan, y lo
-        pendiente nunca rebasa la deuda total.
+        pendiente nunca rebasa la deuda total. Un abono cuenta aunque no
+        se haya registrado como movimiento: si un saldo verificado dice
+        que la deuda bajó, eso se pagó (o al menos eso: lo que se cargó
+        en medio lo esconde).
 
         Returns
         -------
@@ -375,6 +378,15 @@ class PatrimonioService:
         declarados = self._repo.exigibles().set_index("cuenta_id")
         configuracion = self._repo.cuentas(solo_activas=False).set_index("id")
         saldos_al_corte: dict[date, pd.DataFrame] = {}
+        libros = self._repo.libros(solo_activas=False)
+
+        def bajo(cuenta_id: int, desde: date, hasta: date) -> float:
+            """Cuánto bajó la deuda del cierre de `desde` al de `hasta`."""
+            libro = libros.get(cuenta_id)
+            if libro is None:
+                return 0.0
+            # En el libro una deuda es negativa: bajar es acercarse a cero.
+            return max(libro.saldo_a(hasta).saldo - libro.saldo_a(desde).saldo, 0.0)
 
         filas = []
         for fila in deudas.itertuples():
@@ -453,7 +465,10 @@ class PatrimonioService:
                     if limite_capturado is not None and limite_capturado < hoy
                     else 0.0
                 ) + pago_mensual * sum(1 for v in vencimientos if v < hoy)
-                abonado = float(declarado["abonado"])
+                abonado = max(
+                    float(declarado["abonado"]),
+                    bajo(cuenta_id, desde - timedelta(days=1), hoy),
+                )
                 registro |= {
                     "fuente": FUENTE_ACUMULADO,
                     "declarado_el": desde,
@@ -471,7 +486,14 @@ class PatrimonioService:
                     else registro["fecha_limite"]
                 )
                 exigible = float(declarado["monto"])
-                abonado = float(declarado["abonado"])
+                abonado = max(
+                    float(declarado["abonado"]),
+                    bajo(
+                        cuenta_id,
+                        declarado["declarado_el"].date() - timedelta(days=1),
+                        hoy,
+                    ),
+                )
                 registro |= {
                     "fuente": FUENTE_CAPTURADO,
                     "declarado_el": declarado["declarado_el"].date(),
@@ -489,20 +511,31 @@ class PatrimonioService:
                     if cuenta_id in al_corte.index
                     else 0.0
                 )
-                abonado = self._repo.abonos(cuenta_id, despues_de=ciclo.corte)
+                abonado = max(
+                    self._repo.abonos(cuenta_id, despues_de=ciclo.corte),
+                    bajo(cuenta_id, ciclo.corte, hoy),
+                )
                 registro["fuente"] = FUENTE_CORTE
             elif ciclo is not None and pago_mensual:
                 # Lo que quedó sin pagar del ciclo anterior sigue debiéndose
                 # y ya está vencido: se paga antes que lo de este ciclo.
                 atraso = max(
                     pago_mensual
-                    - self._repo.abonos(
-                        cuenta_id, despues_de=ciclo.corte_anterior, hasta=ciclo.corte
+                    - max(
+                        self._repo.abonos(
+                            cuenta_id,
+                            despues_de=ciclo.corte_anterior,
+                            hasta=ciclo.corte,
+                        ),
+                        bajo(cuenta_id, ciclo.corte_anterior, ciclo.corte),
                     ),
                     0.0,
                 )
                 exigible = pago_mensual + atraso
-                abonado = self._repo.abonos(cuenta_id, despues_de=ciclo.corte)
+                abonado = max(
+                    self._repo.abonos(cuenta_id, despues_de=ciclo.corte),
+                    bajo(cuenta_id, ciclo.corte, hoy),
+                )
                 registro["fuente"] = FUENTE_PARCIALIDAD
             else:
                 if ciclo is not None:
