@@ -8,6 +8,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from finanzas.application.services.catalogos_service import CatalogosService
+from finanzas.application.services.movimientos_service import MovimientosService
 from finanzas.application.services.pagos_service import PagosService
 from finanzas.application.services.patrimonio_service import PatrimonioService
 from finanzas.application.services.suscripciones_service import SuscripcionesService
@@ -57,6 +58,20 @@ def _pagina() -> AppTest:
     return prueba
 
 
+def _ir_al_mes_siguiente(prueba: AppTest) -> None:
+    """El mes que sigue al abierto; en diciembre, enero del año siguiente."""
+    meses = next(s for s in prueba.segmented_control if s.label == "Mes")
+    indice = meses.options.index(meses.value)
+    if indice + 1 < len(meses.options):
+        meses.set_value(meses.options[indice + 1]).run()
+    else:
+        anios = next(s for s in prueba.segmented_control if s.label == "Año")
+        anios.set_value(anios.options[anios.options.index(anios.value) + 1]).run()
+        meses = next(s for s in prueba.segmented_control if s.label == "Mes")
+        assert meses.value == "enero"
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+
 def _cierre(prueba: AppTest) -> str:
     return next(m.value for m in prueba.metric if m.label.startswith("Terminas "))
 
@@ -71,18 +86,30 @@ def test_cada_cuenta_tiene_su_selector(con_tarjeta):
     assert "Posponer" in selectores[0].options
 
 
+def _elegir_anio(prueba: AppTest, anio: int) -> None:
+    anios = next(s for s in prueba.segmented_control if s.label == "Año")
+    anios.set_value(str(anio)).run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+
 def test_posponer_se_guarda_y_cambia_el_cierre(con_tarjeta):
+    # Los intereses de lo pospuesto corren desde el mes siguiente: en
+    # diciembre sólo se ven en el cierre del año que sigue.
+    hoy = date.today()
     prueba = _pagina()
+    _elegir_anio(prueba, hoy.year + 1)
     antes = _cierre(prueba)
+    _elegir_anio(prueba, hoy.year)
 
     selector = next(s for s in prueba.segmented_control if s.label == "Qué hacer")
     selector.set_value("Posponer").run()
     assert not prueba.exception, [str(e) for e in prueba.exception]
 
-    mes = date.today().replace(day=1)
+    mes = hoy.replace(day=1)
     decisiones = PagosService().decisiones(mes)
     assert decisiones[f"tarjeta:{con_tarjeta}"][0] == "posponer"
     # Pospuesta, la tarjeta sigue debiéndose con intereses: termina peor.
+    _elegir_anio(prueba, hoy.year + 1)
     assert _cierre(prueba) != antes
 
 
@@ -122,10 +149,7 @@ def test_se_puede_decidir_en_un_mes_siguiente(con_tarjeta):
     selector = next(s for s in prueba.segmented_control if s.label == "Qué hacer")
     selector.set_value("Posponer").run()
 
-    meses = next(s for s in prueba.segmented_control if s.label == "Mes")
-    siguiente = meses.options[meses.options.index(meses.value) + 1]
-    meses.set_value(siguiente).run()
-    assert not prueba.exception, [str(e) for e in prueba.exception]
+    _ir_al_mes_siguiente(prueba)
 
     tarjeta = next(s for s in prueba.segmented_control if s.label == "Qué hacer")
     # Llega del mes anterior como algo que toca pagar.
@@ -144,10 +168,14 @@ def test_simular_un_retiro_del_fondo(con_tarjeta):
     fondo = catalogos.crear_cuenta("Fondo de ahorro", "Ahorro")
     catalogos.actualizar_cuenta(fondo, "Fondo de ahorro", "Ahorro", "", True, True)
     PatrimonioService().verificar_saldo(fondo, date.today().replace(day=1), 10_000.0)
+    # Con aportación cada mes el fondo tiene de dónde retirar también en
+    # enero, después de que diciembre lo liquida.
+    PagosService().crear_simulado(
+        "aportacion", "Aportación", 3_000.0, 30, cuenta_id=fondo
+    )
 
     prueba = _pagina()
-    meses = next(s for s in prueba.segmented_control if s.label == "Mes")
-    meses.set_value(meses.options[meses.options.index(meses.value) + 1]).run()
+    _ir_al_mes_siguiente(prueba)
 
     campo = next(
         n for n in prueba.number_input if n.label == "Retirar de Fondo de ahorro"
@@ -180,7 +208,7 @@ def test_las_cifras_de_arriba_siguen_las_decisiones(con_tarjeta):
 
 
 def test_pagar_una_parte_de_algo_que_no_se_pospone_mueve_las_cifras(con_tarjeta):
-    """La renta a medias: «Vas a pagar» baja y el resto pasa al mes siguiente."""
+    """La renta a medias: «Por pagar» baja y el resto pasa al mes siguiente."""
     from finanzas.application.services.suscripciones_service import (
         SuscripcionesService,
     )
@@ -204,7 +232,7 @@ def test_pagar_una_parte_de_algo_que_no_se_pospone_mueve_las_cifras(con_tarjeta)
         )
         if "Posponer" not in s.options
     )
-    antes = cifra("Vas a pagar")
+    antes = cifra("Por pagar")
     [s for s in prueba.segmented_control if s.label == "Qué hacer"][renta].set_value(
         "Pagar una parte"
     ).run()
@@ -212,9 +240,8 @@ def test_pagar_una_parte_de_algo_que_no_se_pospone_mueve_las_cifras(con_tarjeta)
     campo.set_value(1_000.0).run()
     assert not prueba.exception, [str(e) for e in prueba.exception]
 
-    assert cifra("Vas a pagar") != antes
-    pospones = next(m for m in prueba.metric if m.label.startswith("Pospones"))
-    assert pospones.value == "$2,000"
+    assert cifra("Por pagar") != antes
+    assert any("Pospones \\$2,000" in c.value for c in prueba.caption)
 
 
 def test_planear_un_gasto_lo_pone_en_el_mes(con_tarjeta):
@@ -255,19 +282,59 @@ def test_lo_del_mes_anterior_sin_pago_se_pregunta(con_tarjeta):
     # Con lo registrado arranca en el mes en curso.
     assert meses.value == meses.options[0]
     assert any(m.value.startswith("**¿Ya pagaste esto de") for m in prueba.markdown)
-    assert any(m.value.startswith("**Gimnasio**") for m in prueba.markdown)
+    assert any(c.label == "Gimnasio" for c in prueba.checkbox)
+
+
+def _casilla(prueba: AppTest, concepto: str):
+    return next(c for c in prueba.checkbox if c.label.strip("~") == concepto)
 
 
 def test_una_tarjeta_no_se_marca_pagada(con_tarjeta):
-    """Lo pagado de una tarjeta lo dice su saldo: se verifica, no se marca."""
+    """
+    Lo pagado de una tarjeta lo dice el traspaso que se registra.
+
+    Su casilla no la tacha: pide registrar el pago, y hasta entonces sigue
+    por pagar.
+    """
     prueba = _pagina()
     selector = next(s for s in prueba.segmented_control if s.label == "Qué hacer")
-
     assert "Pagado" not in selector.options
-    assert any("Verifica el saldo de la cuenta" in c.value for c in prueba.caption)
+
+    casilla = _casilla(prueba, "Resto del saldo de Tarjeta crédito")
+    casilla.check().run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+    mes = date.today().replace(day=1)
+    assert PagosService().decisiones(mes) == {}
+    assert not _casilla(prueba, "Resto del saldo de Tarjeta crédito").value
 
 
-def test_marcar_pagado_lo_saca_de_lo_que_pagas(con_tarjeta):
+def test_el_traspaso_a_la_tarjeta_la_tacha(con_tarjeta):
+    """Registrado el pago, la tarjeta sale de lo pendiente y queda tachada."""
+    cuentas = {
+        fila.nombre: int(fila.id) for fila in CatalogosService().cuentas().itertuples()
+    }
+    traspaso = int(
+        CatalogosService().categorias().query("tipo == 'Transferencia'").iloc[0]["id"]
+    )
+    MovimientosService().registrar(
+        fecha=date.today(),
+        tipo="Transferencia",
+        monto=4_000.0,
+        categoria_id=traspaso,
+        cuenta_id=cuentas["Cuenta principal"],
+        cuenta_destino_id=con_tarjeta,
+        descripcion="Pago de la tarjeta",
+    )
+
+    prueba = _pagina()
+
+    pagada = _casilla(prueba, "Pago de Tarjeta crédito")
+    assert pagada.label.startswith("~~")
+    assert pagada.value and pagada.disabled
+
+
+def test_marcar_pagado_lo_tacha_y_lo_saca_de_lo_que_pagas(con_tarjeta):
     hoy = date.today()
     SuscripcionesService().crear(
         servicio="Gimnasio",
@@ -276,20 +343,23 @@ def test_marcar_pagado_lo_saca_de_lo_que_pagas(con_tarjeta):
         clase="Gasto fijo",
     )
     prueba = _pagina()
-    antes = next(m for m in prueba.metric if m.label == "Vas a pagar").value
-    gimnasio = next(
-        s
-        for s in prueba.segmented_control
-        if s.label == "Qué hacer" and "Pagado" in s.options
-    )
+    antes = next(m for m in prueba.metric if m.label == "Por pagar").value
 
-    gimnasio.set_value("Pagado").run()
+    casilla = _casilla(prueba, "Gimnasio")
+    clave = casilla.key
+    casilla.check().run()
     assert not prueba.exception, [str(e) for e in prueba.exception]
 
-    mes = hoy.replace(day=1)
-    decididas = PagosService().decisiones(mes)
+    decididas = PagosService().decisiones(hoy.replace(day=1))
     assert [d for d, _ in decididas.values()] == ["pagado"]
-    assert next(m for m in prueba.metric if m.label == "Vas a pagar").value != antes
+    assert next(m for m in prueba.metric if m.label == "Por pagar").value != antes
+    assert prueba.checkbox(key=clave).label == "~~Gimnasio~~"
+
+    # Desmarcarla lo regresa a por pagar.
+    prueba.checkbox(key=clave).uncheck().run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+    assert PagosService().decisiones(hoy.replace(day=1)) == {}
+    assert prueba.checkbox(key=clave).label == "Gimnasio"
 
 
 def test_una_parte_decidida_hoy_guarda_lo_que_se_debia(con_tarjeta):
@@ -305,3 +375,25 @@ def test_una_parte_decidida_hoy_guarda_lo_que_se_debia(con_tarjeta):
 
     mes = date.today().replace(day=1)
     assert PlanRepository().bases(mes) == {f"tarjeta:{con_tarjeta}": 4_000.0}
+
+
+def test_se_planea_el_anio_siguiente_completo(con_tarjeta):
+    """Al elegir el año que sigue, la lista trae sus doce meses."""
+    prueba = _pagina()
+    anios = next(s for s in prueba.segmented_control if s.label == "Año")
+    hoy = date.today()
+    assert anios.options == [str(hoy.year), str(hoy.year + 1)]
+    assert anios.value == str(hoy.year)
+
+    anios.set_value(str(hoy.year + 1)).run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+    meses = next(s for s in prueba.segmented_control if s.label == "Mes")
+    assert len(meses.options) == 12
+    assert meses.value == "enero"
+    assert [t.label for t in prueba.tabs] == [
+        "Lista del mes",
+        f"Cómo termina {hoy.year + 1}",
+    ]
+    assert any(
+        m.label == f"Terminas diciembre {hoy.year + 1} con" for m in prueba.metric
+    )

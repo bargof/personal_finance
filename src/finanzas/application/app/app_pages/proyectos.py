@@ -8,6 +8,7 @@ from finanzas.application.app.components import (
     grafico_barras,
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     porcentaje,
     reportar_error,
@@ -226,13 +227,13 @@ with lista_tab:
                         min(usado, 1.0),
                         text=(
                             f"{porcentaje(usado, 1)} del presupuesto · "
-                            f"quedan {moneda(float(fila['disponible']))}"
+                            f"quedan {moneda_md(float(fila['disponible']))}"
                         ),
                     )
                     if usado > 1:
                         st.error(
                             f"El proyecto excede su presupuesto en "
-                            f"{moneda(abs(float(fila['disponible'])))}.",
+                            f"{moneda_md(abs(float(fila['disponible'])))}.",
                             icon=":material/error:",
                         )
 

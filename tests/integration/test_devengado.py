@@ -183,9 +183,26 @@ def test_editar_un_movimiento_conserva_su_fecha_de_pago(servicio, ids_catalogo):
     assert servicio.total_por_pagar() == 0.0
 
 
-def test_duplicar_un_movimiento_lo_deja_sin_pagar(servicio, ids_catalogo):
-    """Repetir el gasto no repite su pago: volver a incurrirlo no es pagarlo."""
+def test_duplicar_un_gasto_pagado_lo_paga_en_su_nueva_fecha(servicio, ids_catalogo):
+    """
+    El café de todos los días sale de la cuenta el día que se toma.
+
+    Antes la copia nacía sin pagar y, desde débito, quedaba como adeudo que
+    no tocaba el saldo: lo duplicado no se veía en ningún total.
+    """
     movimiento_id = _gasto(servicio, ids_catalogo, fecha_pago=date(2026, 8, 5))
+
+    copia_id = servicio.duplicar(movimiento_id, date(2026, 9, 5))
+    copia = servicio.buscar().set_index("id").loc[copia_id]
+
+    assert copia["pagado"]
+    assert copia["fecha_pago"].date() == date(2026, 9, 5)
+    assert copia["por_pagar"] == 0
+
+
+def test_duplicar_un_adeudo_lo_deja_sin_pagar(servicio, ids_catalogo):
+    """Lo que se debía se copia debido: repetirlo no es pagarlo."""
+    movimiento_id = _gasto(servicio, ids_catalogo, fecha_pago=None)
 
     copia_id = servicio.duplicar(movimiento_id, date(2026, 9, 5))
     copia = servicio.buscar().set_index("id").loc[copia_id]
@@ -693,3 +710,37 @@ def test_lo_capturado_como_lugar_pasa_a_empresa_al_migrar(tmp_path):
     assert fila["empresa"] == "Walmart Universidad"
     assert fila["lugar"] == ""
     assert vista["empresa"] == "Walmart Universidad"
+
+
+def test_corregir_la_fecha_corre_tambien_la_de_pago(servicio, ids_catalogo):
+    """
+    El saldo de la cuenta se calcula con la fecha de pago.
+
+    Mover un gasto del 5 al 25 lo cambiaba de día en la lista pero lo
+    dejaba restando el 5; con un saldo verificado en medio, el cambio no se
+    veía en ningún total.
+    """
+    movimiento_id = _gasto(
+        servicio, ids_catalogo, fecha=date(2026, 8, 5), fecha_pago=date(2026, 8, 5)
+    )
+    actual = servicio.obtener(movimiento_id)
+
+    servicio.actualizar(
+        movimiento_id,
+        fecha=date(2026, 8, 25),
+        fecha_pago=actual["fecha_pago"].date(),
+    )
+    corregido = servicio.obtener(movimiento_id)
+
+    assert corregido["fecha_pago"].date() == date(2026, 8, 25)
+
+
+def test_un_pago_posterior_no_se_mueve_con_la_fecha(servicio, ids_catalogo):
+    """Un adeudo que se pagó semanas después conserva el día en que se pagó."""
+    movimiento_id = _gasto(
+        servicio, ids_catalogo, fecha=date(2026, 8, 5), fecha_pago=date(2026, 8, 28)
+    )
+
+    servicio.actualizar(movimiento_id, fecha=date(2026, 8, 6))
+
+    assert servicio.obtener(movimiento_id)["fecha_pago"].date() == date(2026, 8, 28)

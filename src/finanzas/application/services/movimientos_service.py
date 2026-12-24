@@ -48,6 +48,11 @@ MONTO_MAXIMO = 100_000_000.0
 #: repite —el café de todos los días— sin serlo.
 DIAS_PARECIDO = 1
 
+#: Hasta cuántos días de distancia la fecha de pago se considera la misma
+#: que la del gasto —el banco aplica al día siguiente o al lunes—, y por
+#: tanto se corre con ella al corregir la fecha.
+DIAS_PAGO_PEGADO = 3
+
 
 class MovimientoInvalidoError(ValueError):
     """El movimiento no cumple las reglas mínimas de captura."""
@@ -330,6 +335,33 @@ class MovimientosService:
         }
         datos.update(campos)
 
+        # Corregir la fecha arrastra la de pago y la del banco cuando iban
+        # pegadas a ella. El saldo de la cuenta se calcula con la fecha de
+        # pago: sin esto, mover un gasto del 3 al 23 lo cambiaba de día en
+        # la lista pero lo dejaba restando el 3, y si había un saldo
+        # verificado en medio el cambio no se veía en ningún total.
+        fecha_vieja = actual["fecha"].date()
+        fecha_nueva = _fecha_o_nulo(datos["fecha"])
+        if fecha_nueva is not None and fecha_nueva != fecha_vieja:
+            corrimiento = fecha_nueva - fecha_vieja
+            pago_viejo = _fecha_o_nulo(actual["fecha_pago"])
+            if (
+                pago_viejo is not None
+                and _fecha_o_nulo(datos["fecha_pago"]) == pago_viejo
+                and abs((pago_viejo - fecha_vieja).days) <= DIAS_PAGO_PEGADO
+            ):
+                datos["fecha_pago"] = pago_viejo + corrimiento
+            banco_viejo = _fecha_o_nulo(actual["fecha_banco"])
+            capturado_a_mano = (
+                not actual["descripcion_banco"] and not actual["referencia_externa"]
+            )
+            if (
+                capturado_a_mano
+                and banco_viejo is not None
+                and _fecha_o_nulo(datos["fecha_banco"]) == banco_viejo
+            ):
+                datos["fecha_banco"] = banco_viejo + corrimiento
+
         # Cambiar de tipo o de cuenta cambia lo que tiene sentido llevar:
         # un gasto que pasa a traspaso pierde el «ya se pagó», y uno que
         # pasa a tarjeta queda pagado en el acto. Si quien llama no dijo
@@ -373,8 +405,11 @@ class MovimientosService:
             estado=actual["estado"],
             empresa=actual["empresa"],
             lugar=actual["lugar"],
-            # La copia nace sin pagar: repetir el gasto no repite su pago.
-            fecha_pago=None,
+            # Lo pagado se copia pagado en su nueva fecha: el café de todos
+            # los días sale de la cuenta el día que se toma. Antes la copia
+            # nacía sin pagar y, desde débito, quedaba como adeudo que no
+            # tocaba el saldo, así que no se veía en ningún total.
+            fecha_pago=nueva_fecha if pd.notna(actual["fecha_pago"]) else None,
             # Y sin rastro del banco: la copia no salió de ningún estado
             # de cuenta, así que heredarlo la haría parecer importada.
         )

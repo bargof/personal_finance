@@ -10,6 +10,7 @@ from finanzas.application.app.components import (
     avisar_parecidos,
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     reportar_error,
 )
@@ -47,7 +48,10 @@ servicios = obtener_servicios()
 importacion = ImportacionService()
 catalogos = servicios.catalogos.opciones_captura()
 
-st.title("Importar estado de cuenta")
+# Registrar la trae como una de sus dos formas de capturar, con su propia
+# cabecera; sola, sigue siendo una página completa.
+if not globals().get("INCRUSTADA"):
+    st.title("Importar estado de cuenta")
 st.caption(
     "Sube el archivo del banco, revisa lo que se leyó y completa los datos "
     "que el estado de cuenta no trae."
@@ -306,7 +310,7 @@ def _editar_productos(candidato, sello: str) -> None:
     y el desglose puede quedarse a medias sin que sea un error.
     """
     st.caption(
-        f"Apunta qué venía en los {moneda(candidato.origen.monto, decimales=2)}. "
+        f"Apunta qué venía en los {moneda_md(candidato.origen.monto, decimales=2)}. "
         "No hace falta listarlo todo."
     )
 
@@ -349,7 +353,7 @@ def _editar_productos(candidato, sello: str) -> None:
         with columnas[3]:
             if not numero:
                 st.markdown("&nbsp;")
-            st.markdown(f"**{moneda(producto.importe, decimales=2)}**")
+            st.markdown(f"**{moneda_md(producto.importe, decimales=2)}**")
 
         with columnas[4]:
             if not numero:
@@ -378,13 +382,13 @@ def _editar_productos(candidato, sello: str) -> None:
         st.markdown("&nbsp;")
         if candidato.desglose_excedido:
             st.caption(
-                f"Los productos suman {moneda(abs(resto), decimales=2)} más de "
+                f"Los productos suman {moneda_md(abs(resto), decimales=2)} más de "
                 "lo que se cobró."
             )
         elif resto > 0.01:
             st.caption(
-                f"Detallado {moneda(candidato.desglosado, decimales=2)} · "
-                f"quedan {moneda(resto, decimales=2)} sin apuntar"
+                f"Detallado {moneda_md(candidato.desglosado, decimales=2)} · "
+                f"quedan {moneda_md(resto, decimales=2)} sin apuntar"
             )
         else:
             st.caption("El detalle cubre el movimiento completo.")
@@ -632,7 +636,7 @@ if st.session_state.get("paso") == "revisar":
     elif lectura.cuadra is False:
         st.error(
             f"Lo leído no cuadra con el documento: hay una diferencia de "
-            f"{moneda(abs(lectura.diferencia_de_cuadre), decimales=2)}. "
+            f"{moneda_md(abs(lectura.diferencia_de_cuadre), decimales=2)}. "
             "Puede que falten filas o que alguna se haya leído de más. "
             "Revisa la tabla antes de continuar.",
             icon=":material/warning:",
@@ -680,7 +684,7 @@ if st.session_state.get("paso") == "revisar":
             anclas_documento = resultado.anclas
             if anclas_documento:
                 partes = " · ".join(
-                    f"{moneda(saldo, decimales=2)} al {fecha:%d/%m/%Y}"
+                    f"{moneda_md(saldo, decimales=2)} al {fecha:%d/%m/%Y}"
                     for fecha, saldo in anclas_documento
                 )
                 st.info(
@@ -845,7 +849,7 @@ if st.session_state.get("paso") == "revisar":
     seleccionados = resultado.a_importar
     st.caption(
         f"**{len(seleccionados)} seleccionados** por "
-        f"{moneda(sum(c.origen.monto for c in seleccionados))}. Lo que "
+        f"{moneda_md(sum(c.origen.monto for c in seleccionados))}. Lo que "
         "desmarques no se guarda, y si ya se había guardado, se borra."
     )
 
@@ -1349,7 +1353,7 @@ if st.session_state.get("paso") == "completar":
     if candidato.desglose_excedido:
         st.warning(
             f"Los productos suman "
-            f"{moneda(abs(candidato.sin_desglosar), decimales=2)} más de lo "
+            f"{moneda_md(abs(candidato.sin_desglosar), decimales=2)} más de lo "
             "que se cobró. Ajústalos antes de continuar.",
             icon=":material/balance:",
         )
@@ -1497,7 +1501,7 @@ if st.session_state.get("terminado"):
     if anclados:
         st.info(
             f"Quedaron {anclados} saldos verificados de la cuenta del documento. "
-            "En **Patrimonio** puedes ver si los movimientos cuadran con ellos.",
+            "En **Saldos y deudas** puedes ver si los movimientos cuadran con ellos.",
             icon=":material/verified:",
         )
 

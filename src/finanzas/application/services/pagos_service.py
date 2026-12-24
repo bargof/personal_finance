@@ -827,6 +827,85 @@ class PagosService:
         """Lo que se simula retirar de un fondo en un mes."""
         return self._plan.retiros().get((f"{mes:%Y-%m}", int(cuenta_id)), 0.0)
 
+    def retirado_del_fondo(
+        self, mes: date, cuenta_id: int, hoy: date | None = None
+    ) -> float:
+        """Lo que ya se retiró de verdad de un fondo en el mes, hasta hoy."""
+        return self._retirado_de_verdad(mes, cuenta_id, hoy or date.today())
+
+    def pagos_a_deudas(self, mes: date, hoy: date | None = None) -> pd.DataFrame:
+        """
+        Los traspasos confirmados del mes a una tarjeta o un préstamo.
+
+        Lo que ya se le pagó a una deuda deja de estar en el plan —bajó lo
+        que se debe—, así que esto es lo único que dice que se pagó. Sólo
+        hasta `hoy`: lo de un mes que no ha llegado todavía no ocurre.
+
+        Returns
+        -------
+        pandas.DataFrame
+            `id`, `fecha`, `cuenta` (de dónde salió), `cuenta_destino`
+            (a qué deuda) y `monto`, por fecha.
+        """
+        hoy = hoy or date.today()
+        columnas = ["id", "fecha", "cuenta", "cuenta_destino", "monto"]
+        inicio, fin = _limites_del_mes(mes)
+        hasta = min(fin, hoy)
+        if hasta < inicio:
+            return pd.DataFrame(columns=columnas)
+        traspasos = self._movimientos.listar(
+            desde=inicio,
+            hasta=hasta,
+            tipos=[str(TipoMovimiento.TRANSFERENCIA)],
+            estado=str(EstadoMovimiento.CONFIRMADO),
+        )
+        if traspasos.empty:
+            return pd.DataFrame(columns=columnas)
+        a_deuda = traspasos["cuenta_destino_tipo"].map(
+            lambda tipo: (
+                isinstance(tipo, str) and bool(tipo) and TipoCuenta(tipo).es_pasivo
+            )
+        )
+        pagos = traspasos[a_deuda.astype(bool)].copy()
+        pagos["fecha"] = pd.to_datetime(pagos["fecha"]).dt.date
+        return pagos[columnas].sort_values("fecha").reset_index(drop=True)
+
+    def _retirado_de_verdad(self, mes: date, cuenta_id: int, hoy: date) -> float:
+        """
+        Lo que de verdad salió de un fondo en el mes, hasta `hoy`.
+
+        Cuando el retiro simulado se hace y se registra, el dinero ya está en
+        la otra cuenta y el fondo ya bajó: seguir contando el simulado lo
+        sumaría dos veces. Lo registrado se descuenta del simulado.
+        """
+        inicio, fin = _limites_del_mes(mes)
+        hasta = min(fin, hoy)
+        if hasta < inicio:
+            return 0.0
+        reales = self._movimientos.listar(
+            desde=inicio, hasta=hasta, estado=str(EstadoMovimiento.CONFIRMADO)
+        )
+        if reales.empty:
+            return 0.0
+        salidas = reales[
+            (reales["cuenta_id"] == int(cuenta_id))
+            & (reales["tipo"] != str(TipoMovimiento.INGRESO))
+        ]
+        return round(float(salidas["monto"].sum()), 2)
+
+    def _retiro_pendiente(
+        self, mes: date, cuenta_id: int, simulado: float, hoy: date
+    ) -> float:
+        """El retiro simulado del mes menos lo que ya se retiró de verdad."""
+        if not simulado:
+            return 0.0
+        if date(mes.year, mes.month, 1) != date(hoy.year, hoy.month, 1):
+            return float(simulado)
+        return round(
+            max(float(simulado) - self._retirado_de_verdad(mes, cuenta_id, hoy), 0.0),
+            2,
+        )
+
     def puede_pedirse_retiro(self, mes: date, hoy: date | None = None) -> bool:
         """
         Si el retiro de ese mes todavía se puede pedir.
@@ -960,7 +1039,9 @@ class PagosService:
         cada = date(hoy.year, hoy.month, 1)
         filas: list[dict[str, object]] = []
         while cada <= fin:
-            retira = float(retiros.get(f"{cada:%Y-%m}", 0.0))
+            retira = self._retiro_pendiente(
+                cada, cuenta_id, float(retiros.get(f"{cada:%Y-%m}", 0.0)), hoy
+            )
             aporta = self._aportado(cada, cuenta_id, hoy)
             al_pedir = hay + aporta
             hay = hay - retira + aporta
@@ -1103,7 +1184,90 @@ class PagosService:
                     "cuenta": fila.cuenta,
                 }
             )
-        return resultado
+        if not resultado:
+            return resultado
+        return self._sin_lo_ya_registrado(inicio, tipo, resultado, hoy)
+
+    def _sin_lo_ya_registrado(
+        self,
+        mes: date,
+        tipo: str,
+        simulados: list[dict[str, object]],
+        hoy: date,
+    ) -> list[dict[str, object]]:
+        """
+        Quita lo simulado que ya llegó de verdad y está registrado.
+
+        El aguinaldo que se adelanta, la aportación que cae el 28 y no el
+        30: en cuanto el movimiento real se registra, el dinero ya está en
+        las cuentas —o en el fondo—, y seguir contando el simulado lo
+        sumaría dos veces. Un real lo «cumple» si cae a una semana o menos
+        de su fecha y por un monto parecido, o si su descripción lo nombra.
+        Cada movimiento cumple un solo simulado.
+        """
+        inicio, fin = _limites_del_mes(mes)
+        hasta = min(fin, hoy)
+        if hasta < inicio:
+            return simulados
+        reales = self._movimientos.listar(
+            desde=inicio, hasta=hasta, estado=str(EstadoMovimiento.CONFIRMADO)
+        )
+        if reales.empty:
+            return simulados
+
+        restringidas = self._patrimonio.cuentas_restringidas()
+        if tipo == SIMULADO_INGRESO:
+            # Sólo lo que no trae ya un ingreso fijo: la nómina no cumple
+            # el aguinaldo.
+            otros = self._ingresos_del_mes(mes, hoy)[1]
+            ids = set(otros.loc[otros["cuenta_como"] == COMO_OTRO, "id"])
+            reales = reales[reales["id"].isin(ids)]
+        else:
+            reales = reales[
+                (
+                    (reales["tipo"] == str(TipoMovimiento.INGRESO))
+                    & reales["cuenta_id"].isin(restringidas)
+                )
+                | reales["cuenta_destino_id"].isin(restringidas)
+            ]
+        if reales.empty:
+            return simulados
+
+        fechas = pd.to_datetime(reales["fecha"])
+        usados: set[int] = set()
+        quedan = []
+        for simulado in simulados:
+            objetivo = pd.Timestamp(simulado["fecha"])
+            cerca = reales[
+                ((fechas - objetivo).dt.days.abs() <= VENTANA_INGRESO_DIAS)
+                & ~reales["id"].isin(usados)
+            ]
+            if tipo == SIMULADO_APORTACION and simulado["cuenta_id"] is not None:
+                fondo = int(simulado["cuenta_id"])
+                cerca = cerca[
+                    (cerca["cuenta_id"] == fondo)
+                    | (cerca["cuenta_destino_id"] == fondo)
+                ]
+            monto = float(simulado["monto"])
+            nombre = str(simulado["concepto"]).strip().lower()
+            parecido = (cerca["monto"] - monto).abs() <= max(
+                monto * TOLERANCIA_MONTO, 1.0
+            )
+            lo_nombra = (
+                cerca["descripcion"]
+                .fillna("")
+                .str.lower()
+                .str.contains(nombre, regex=False)
+                if nombre
+                else pd.Series(False, index=cerca.index)
+            )
+            cumple = cerca[parecido | lo_nombra]
+            if cumple.empty:
+                quedan.append(simulado)
+                continue
+            distancia = (pd.to_datetime(cumple["fecha"]) - objetivo).abs()
+            usados.add(int(cumple.loc[distancia.idxmin(), "id"]))
+        return quedan
 
     def _ingreso_simulado(self, mes: date, hoy: date) -> float:
         """Lo que se simula que entra en un mes, para pagar."""
@@ -1231,7 +1395,7 @@ class PagosService:
             abono = _dia_del_mes(mes.mes, DIA_ABONO_RETIRO)
             # Un retiro de un mes que ya pasó no entra: si se hizo, ya está
             # en las cuentas.
-            retiros = self._retiros_del_mes(mes.mes) if mes.mes >= actual else []
+            retiros = self._retiros_del_mes(mes.mes, hoy) if mes.mes >= actual else []
             for cuenta, monto in retiros:
                 filas.append(
                     {
@@ -1290,15 +1454,26 @@ class PagosService:
             filas, columns=["mes", "accion", "concepto", "monto", "detalle"]
         )
 
-    def _retiros_del_mes(self, mes: date) -> list[tuple[str, float]]:
-        """Los retiros simulados de un mes, como (cuenta, monto)."""
+    def _retiros_del_mes(
+        self, mes: date, hoy: date | None = None
+    ) -> list[tuple[str, float]]:
+        """
+        Los retiros simulados de un mes, como (cuenta, monto).
+
+        En el mes en curso, menos lo que ya se retiró de verdad: eso ya
+        está en lo disponible.
+        """
+        hoy = hoy or date.today()
         clave_mes = f"{mes:%Y-%m}"
         nombres = self._patrimonio.nombres_de_cuentas()
-        return [
-            (nombres.get(cuenta, "fondo"), monto)
-            for (mes_retiro, cuenta), monto in self._plan.retiros().items()
-            if mes_retiro == clave_mes
-        ]
+        resultado = []
+        for (mes_retiro, cuenta), monto in self._plan.retiros().items():
+            if mes_retiro != clave_mes:
+                continue
+            pendiente = self._retiro_pendiente(mes, cuenta, monto, hoy)
+            if pendiente > 0:
+                resultado.append((nombres.get(cuenta, "fondo"), pendiente))
+        return resultado
 
     def decidir(
         self,
@@ -1335,7 +1510,7 @@ class PagosService:
         if decision == Decision.PAGADO and es_de_deuda(clave):
             raise ValueError(
                 "Lo que debes de una tarjeta o un préstamo sale de su saldo: si ya "
-                "lo pagaste, verifica el saldo de esa cuenta en Patrimonio y lo "
+                "lo pagaste, verifica el saldo de esa cuenta en Saldos y deudas y lo "
                 "que falta por pagar baja solo."
             )
         parcial = decision == Decision.PARCIAL
@@ -1351,6 +1526,17 @@ class PagosService:
         """Lo decidido a mano en el mes: {clave: (decisión, monto)}."""
         return self._plan.ajustes(date(mes.year, mes.month, 1))
 
+    def desmarcar_pagado(self, mes: date, clave: str) -> None:
+        """
+        Vuelve a dejar por pagar lo que se había marcado como pagado.
+
+        Quita la marca de cualquier mes —la de un cargo de una sola vez vale
+        en todos— y lo decidido para ese concepto en este mes, para que
+        regrese a la sugerencia.
+        """
+        self._plan.quitar_pagado(clave)
+        self._plan.quitar_ajuste(mes, clave)
+
     def olvidar_decisiones(self, mes: date) -> None:
         """Vuelve todo el mes a lo que sugiera el plan."""
         self._plan.quitar_ajustes(mes)
@@ -1360,6 +1546,7 @@ class PagosService:
         mes: date,
         hoy: date | None = None,
         con_lo_registrado: bool = False,
+        hasta: date | None = None,
     ) -> list[MesDelPlan]:
         """
         Arma el plan de pagos del mes y lo proyecta hasta la fecha tope.
@@ -1382,7 +1569,8 @@ class PagosService:
         sin suponer cuánto se gastará además. Cada mes suma, encima, los
         gastos que se hayan planeado en él. Llega hasta la fecha
         tope más lejana de las deudas, o hasta diciembre si es antes, con
-        al menos tres meses y a lo más doce.
+        al menos tres meses y a lo más doce. Con `hasta`, llega justo a ese
+        mes —el diciembre del año que se planea—, sin importar los topes.
         """
         hoy = hoy or date.today()
         inicio = self.inicio_del_plan(mes, hoy)
@@ -1404,6 +1592,8 @@ class PagosService:
             ]
         )
         ultimo = min(ultimo, _desplazar_mes(inicio, 11))
+        if hasta is not None:
+            ultimo = max(date(hasta.year, hasta.month, 1), inicio)
 
         vistas = {o.clave for o in primeras}
         fijos_activos = self._ingresos_fijos.listar(solo_activos=True)
@@ -1421,7 +1611,7 @@ class PagosService:
         resumen = self.resumen(inicio, hoy)
         entra = (
             self._por_llegar(inicio, hoy)
-            + sum(monto for _, monto in self._retiros_del_mes(inicio))
+            + sum(monto for _, monto in self._retiros_del_mes(inicio, hoy))
             + self._ingreso_simulado(inicio, hoy)
             + sum(monto for _, monto in self.liquidaciones_del_mes(inicio, hoy))
         )
@@ -1509,7 +1699,7 @@ class PagosService:
 
             obligaciones.extend(self._obligaciones_planeadas(siguiente))
             retiros = (
-                sum(monto for _, monto in self._retiros_del_mes(siguiente))
+                sum(monto for _, monto in self._retiros_del_mes(siguiente, hoy))
                 + self._ingreso_simulado(siguiente, hoy)
                 + sum(monto for _, monto in self.liquidaciones_del_mes(siguiente, hoy))
             )
@@ -1646,9 +1836,12 @@ class PagosService:
 
         return por_recibir | (atrasados & fijos.apply(falta, axis=1).astype(bool))
 
-    def vista_del_plan(self, hoy: date | None = None) -> VistaDelPlan:
+    def vista_del_plan(
+        self, hoy: date | None = None, anio: int | None = None
+    ) -> VistaDelPlan:
         """
-        El plan que se enseña, hasta la fecha tope.
+        El plan que se enseña: hasta diciembre de `anio`, o hasta la fecha
+        tope si no se da.
 
         Con lo planeado, arranca en el mes anterior como se planeó, desde
         su día 1 y con todo lo que se esperaba recibir, y lo que sigue
@@ -1659,15 +1852,16 @@ class PagosService:
         """
         hoy = hoy or date.today()
         actual = date(hoy.year, hoy.month, 1)
+        hasta = date(anio, 12, 1) if anio is not None else None
         if self.meses_pasados() == PASADOS_PLAN:
             anterior = _desplazar_mes(actual, -1)
             return VistaDelPlan(
-                meses=self.plan(anterior, anterior),
+                meses=self.plan(anterior, anterior, hasta=hasta),
                 desde=anterior,
                 con_lo_registrado=False,
             )
         return VistaDelPlan(
-            meses=self.plan(actual, hoy, con_lo_registrado=True),
+            meses=self.plan(actual, hoy, con_lo_registrado=True, hasta=hasta),
             desde=hoy,
             con_lo_registrado=True,
         )
@@ -1773,7 +1967,7 @@ class PagosService:
                         monto,
                     )
                 )
-            for cuenta, monto in self._retiros_del_mes(mes.mes):
+            for cuenta, monto in self._retiros_del_mes(mes.mes, hoy):
                 eventos.append(
                     _entrada(
                         max(_dia_del_mes(mes.mes, DIA_ABONO_RETIRO), hoy),

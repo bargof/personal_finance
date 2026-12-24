@@ -111,10 +111,10 @@ class PatrimonioService:
         Devuelve de dónde sale cada peso de los activos líquidos.
 
         Una fila por cuenta líquida y por posición de liquidez alta. Una
-        cuenta en negativo aparece con cero y dice por qué: le falta un
-        saldo verificado o un movimiento, y restarla escondería el hueco.
-        Una cuenta restringida —un fondo de ahorro que no se puede tocar—
-        aparece también con cero: es tuya, pero no está disponible.
+        cuenta en negativo resta y dice por qué: le falta un movimiento que
+        traiga el dinero. En cero escondería lo que salió de ella. Una
+        cuenta restringida —un fondo de ahorro que no se puede tocar—
+        aparece con cero: es tuya, pero no está disponible.
         """
         filas = []
         saldos = self.saldos(fecha)
@@ -126,8 +126,13 @@ class PatrimonioService:
                     monto = 0.0
                     nota = f"Restringida ({saldo:,.2f}): no se puede usar aún"
                 elif saldo < 0:
-                    monto = 0.0
-                    nota = f"En negativo ({saldo:,.2f}): no suma"
+                    # Resta. Ponerla en cero escondía el gasto: registrar
+                    # algo pagado en efectivo sin el retiro que lo trajo no
+                    # movía lo disponible, y parecía que no se había
+                    # guardado. Un negativo es un hueco de captura y así
+                    # se dice, pero el dinero que salió, salió.
+                    monto = saldo
+                    nota = "En negativo: falta registrar de dónde llegó el dinero"
                 else:
                     monto = saldo
                     nota = (
@@ -315,6 +320,40 @@ class PatrimonioService:
                 nota=nota,
             )
         )
+
+    def saldos_que_lo_cubren(
+        self, cuenta_ids: list[int], fecha: date | None, hoy: date | None = None
+    ) -> list[tuple[str, date]]:
+        """
+        Las cuentas cuyo saldo de hoy no cambia con un movimiento de `fecha`.
+
+        Si la cuenta tiene un saldo verificado en `fecha` o después, el de
+        hoy se deduce desde ahí y lo de antes ya va dentro: registrar algo
+        anterior no lo mueve. Es correcto —manda el saldo verificado—, pero
+        sin decirlo parece que lo guardado no se guardó.
+
+        Returns
+        -------
+        list of (str, date)
+            Nombre de la cuenta y fecha del saldo verificado que la cubre.
+        """
+        if fecha is None:
+            return []
+        hoy = hoy or date.today()
+        libros = self._repo.libros(solo_activas=False)
+        nombres = self.nombres_de_cuentas()
+        cubren = []
+        for cuenta_id in dict.fromkeys(int(c) for c in cuenta_ids if c is not None):
+            libro = libros.get(cuenta_id)
+            if libro is None:
+                continue
+            anteriores = [a for a in libro.anclas if a.fecha <= hoy]
+            if not anteriores:
+                continue
+            ultima = max(anteriores, key=lambda a: a.fecha)
+            if ultima.fecha >= fecha:
+                cubren.append((nombres.get(cuenta_id, "la cuenta"), ultima.fecha))
+        return cubren
 
     def olvidar_saldo(self, ancla_id: int) -> None:
         """Elimina un saldo verificado."""

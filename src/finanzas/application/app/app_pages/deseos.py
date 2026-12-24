@@ -5,6 +5,7 @@ import streamlit as st
 from finanzas.application.app.components import (
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     porcentaje,
     reportar_error,
@@ -39,7 +40,7 @@ st.caption(
 if saldos.empty:
     st.warning(
         "Ninguna cuenta tiene saldo en el balance, así que no hay contra qué "
-        "comparar. Liga tus cuentas en **Patrimonio** para verlo.",
+        "comparar. Liga tus cuentas en **Saldos y deudas** para verlo.",
         icon=":material/link_off:",
     )
     saldo_elegido = 0.0
@@ -75,7 +76,7 @@ else:
     saldo_elegido = opciones[nombre_cuenta]
 
     st.caption(
-        f"Comparando contra **{moneda(saldo_elegido)}** de {nombre_cuenta.lower()}."
+        f"Comparando contra **{moneda_md(saldo_elegido)}** de {nombre_cuenta.lower()}."
     )
 
 

@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 from finanzas.application.app.components import (
     ABRIR_EXPLORAR,
     FOCO_PARECIDOS,
-    PESTANA_MOVIMIENTOS,
+    PAGINA_MOVIMIENTOS,
 )
 from finanzas.application.services.importacion_service import ImportacionService
 from finanzas.application.services.movimientos_service import MovimientosService
@@ -32,6 +32,7 @@ APP_DIR = (
     Path(__file__).resolve().parents[2] / "src" / "finanzas" / "application" / "app"
 )
 MOVIMIENTOS = APP_DIR / "app_pages" / "movimientos.py"
+REGISTRAR = APP_DIR / "app_pages" / "registrar.py"
 IMPORTAR = APP_DIR / "app_pages" / "importar.py"
 
 #: Un documento de una línea, con la misma cifra que el movimiento ya
@@ -94,7 +95,7 @@ def _hay_aviso_de_duplicado(prueba: AppTest) -> bool:
 
 def test_capturar_algo_ya_registrado_avisa(ya_registrado):
     """Misma fecha y mismo monto que algo de la base: sale el aviso."""
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     _control(prueba, "date_input", "Fecha").set_value(date(2026, 7, 27)).run()
@@ -106,7 +107,7 @@ def test_capturar_algo_ya_registrado_avisa(ya_registrado):
 
 def test_el_aviso_nombra_al_que_ya_esta(ya_registrado):
     """Sirve para reconocerlo sin abrirlo: id, fecha y descripción."""
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     _control(prueba, "date_input", "Fecha").set_value(date(2026, 7, 27)).run()
@@ -118,7 +119,7 @@ def test_el_aviso_nombra_al_que_ya_esta(ya_registrado):
 
 def test_otro_monto_no_avisa(ya_registrado):
     """El aviso no aparece por aparecer: la cifra tiene que ser la misma."""
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     _control(prueba, "date_input", "Fecha").set_value(date(2026, 7, 27)).run()
@@ -129,7 +130,7 @@ def test_otro_monto_no_avisa(ya_registrado):
 
 def test_sin_monto_no_avisa(ya_registrado):
     """Recién abierta la página, con el monto en cero, no hay nada que decir."""
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     assert not _hay_aviso_de_duplicado(prueba)
@@ -142,7 +143,7 @@ def test_el_aviso_va_despues_del_boton_de_registrar(ya_registrado):
     Es un aviso, no un campo: estorba si se cuela entre el formulario y
     el botón con el que se termina.
     """
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     _control(prueba, "date_input", "Fecha").set_value(date(2026, 7, 27)).run()
@@ -158,7 +159,7 @@ def test_lo_recien_registrado_no_se_avisa_a_si_mismo(base_ui):
     guardar: el formulario conserva sus valores y sería su propio
     duplicado.
     """
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     _control(prueba, "number_input", "Monto").set_value(500.0).run()
@@ -169,27 +170,39 @@ def test_lo_recien_registrado_no_se_avisa_a_si_mismo(base_ui):
     assert not _hay_aviso_de_duplicado(prueba)
 
 
-def test_ver_mas_abre_explorar_con_esos_registros(ya_registrado):
+def test_ver_mas_abre_explorar_con_esos_registros(ya_registrado, monkeypatch):
     """
-    «Ver más» cambia de pestaña y deja la tabla con los parecidos.
+    «Ver más» lleva a Explorar y deja pedida la tabla con los parecidos.
 
-    Es el mismo sitio de siempre —la tabla que se selecciona para abrir
-    el detalle—, sólo que alimentada por el aviso en vez de por los
-    filtros.
+    La captura y la tabla están en pestañas distintas de Registrar: el
+    aviso deja dicho qué mirar y cambia de página.
     """
-    prueba = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    destinos: list[str] = []
+
+    def cambiar(pagina):
+        destinos.append(str(pagina))
+        st.stop()
+
+    monkeypatch.setattr(st, "switch_page", cambiar)
+    prueba = AppTest.from_file(str(REGISTRAR), default_timeout=60)
     prueba.run()
 
     _control(prueba, "date_input", "Fecha").set_value(date(2026, 7, 27)).run()
     _control(prueba, "number_input", "Monto").set_value(2_398.99).run()
     _control(prueba, "button", "Ver más").click().run()
 
-    assert not prueba.exception, [str(e) for e in prueba.exception]
+    assert destinos == [str(PAGINA_MOVIMIENTOS)]
     assert prueba.session_state[FOCO_PARECIDOS]["monto"] == 2_398.99
-    assert prueba.session_state[PESTANA_MOVIMIENTOS] == "Explorar y editar"
-    # La petición se consume: no debe volver a mover la pestaña sola.
-    assert ABRIR_EXPLORAR not in prueba.session_state
-    assert any("Posibles duplicados" in str(m.value) for m in prueba.markdown)
+
+    # Al llegar, Explorar enseña los parecidos y consume la petición.
+    explorar = AppTest.from_file(str(MOVIMIENTOS), default_timeout=60)
+    explorar.session_state[FOCO_PARECIDOS] = prueba.session_state[FOCO_PARECIDOS]
+    explorar.session_state[ABRIR_EXPLORAR] = True
+    explorar.run()
+
+    assert not explorar.exception, [str(e) for e in explorar.exception]
+    assert ABRIR_EXPLORAR not in explorar.session_state
+    assert any("Posibles duplicados" in str(m.value) for m in explorar.markdown)
 
 
 def test_volver_a_los_filtros_deja_la_tabla_como_estaba(ya_registrado):

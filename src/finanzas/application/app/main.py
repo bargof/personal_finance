@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import streamlit as st
 
-from finanzas.application.app.theme import aplicar_estilos, firma_lateral
+from finanzas.application.app.theme import (
+    alternar_riel,
+    aplicar_estilos,
+    barra_de_estado,
+    marca_lateral,
+)
 from finanzas.config.logging import setup_logging
 from finanzas.config.settings import settings
 from finanzas.data.seed import preparar_base
@@ -28,96 +34,164 @@ def _arrancar() -> bool:
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class Seccion:
+    """
+    Una entrada de la barra de actividad.
+
+    Agrupa las páginas que se usan juntas: un icono en la barra y, si son
+    varias, una pestaña por página arriba del contenido, como los archivos
+    abiertos de un editor. `abajo` la separa del resto, al pie de la barra.
+    """
+
+    titulo: str
+    icono: str
+    paginas: tuple[tuple[str, str, str], ...]
+    abajo: bool = False
+
+
+#: Siete entradas en lugar de cuatro secciones con doce páginas. Lo de
+#: todos los días arriba —cómo voy, registrar, pagar, cuentas—; lo que
+#: se consulta de vez en cuando después; los ajustes al pie.
+SECCIONES = (
+    Seccion("Inicio", "home", (("streamlit_app.py", "Inicio", "home"),)),
+    Seccion(
+        "Registrar",
+        "edit_note",
+        (
+            ("registrar.py", "Registrar", "add_notes"),
+            ("movimientos.py", "Explorar", "manage_search"),
+        ),
+    ),
+    Seccion(
+        "Pagos",
+        "event_upcoming",
+        (
+            ("pagos.py", "El plan", "checklist"),
+            ("fijos.py", "Fijos y deudas", "autorenew"),
+        ),
+    ),
+    Seccion(
+        "Cuentas",
+        "account_balance_wallet",
+        (("patrimonio.py", "Saldos y deudas", "account_balance_wallet"),),
+    ),
+    Seccion(
+        "Análisis",
+        "insights",
+        (
+            ("analisis.py", "Análisis", "insights"),
+            ("presupuesto.py", "Presupuesto", "savings"),
+        ),
+    ),
+    Seccion(
+        "Objetivos",
+        "flag",
+        (
+            ("metas.py", "Metas", "flag"),
+            ("proyectos.py", "Proyectos", "folder_special"),
+            ("deseos.py", "Lista de deseos", "favorite"),
+        ),
+    ),
+    Seccion(
+        "Ajustes",
+        "settings",
+        (
+            ("configuracion.py", "Configuración", "settings"),
+            ("catalogos.py", "Catálogos", "category"),
+        ),
+        abajo=True,
+    ),
+)
+
+
+#: Scripts que no tienen entrada propia: otra página los ejecuta dentro de
+#: sí. Importar va en Registrar, junto a la captura a mano; los gastos
+#: fijos, en una pestaña de «Fijos y deudas».
+INCRUSTADAS = frozenset({"importar.py", "suscripciones.py"})
+
+
+def _pagina(archivo: str, titulo: str, icono: str, **extra: object) -> st.Page:
+    """Una página de la navegación; el inicio vive junto a `main`."""
+    ruta = APP_DIR / archivo if archivo == "streamlit_app.py" else PAGINAS_DIR / archivo
+    return st.Page(ruta, title=titulo, icon=f":material/{icono}:", **extra)
+
+
+def _paginas() -> dict[str, list[st.Page]]:
+    """Las páginas de cada sección, en orden; la primera del inicio manda."""
+    return {
+        seccion.titulo: [
+            _pagina(archivo, titulo, icono, default=archivo == "streamlit_app.py")
+            for archivo, titulo, icono in seccion.paginas
+        ]
+        for seccion in SECCIONES
+    }
+
+
 def main() -> None:
-    """Inicializa la navegación multipágina de Streamlit."""
+    """Inicializa la navegación: barra de actividad, pestañas y barra de estado."""
     st.set_page_config(
         page_title="Finanzas personales",
         # El icono propio si está; si no, uno de la tipografía de iconos,
         # para que un clon sin el PNG arranque igual.
         page_icon=str(FAVICON) if FAVICON.exists() else ":material/savings:",
         layout="wide",
+        # «auto»: abierta en pantalla ancha —donde es la barra de iconos— y
+        # cerrada en el teléfono, donde se abre con el botón de arriba.
+        initial_sidebar_state="auto",
     )
     _arrancar()
     aplicar_estilos()
 
-    dashboard = st.Page(
-        APP_DIR / "streamlit_app.py",
-        title="Dashboard",
-        icon=":material/dashboard:",
-        default=True,
-    )
-    movimientos = st.Page(
-        PAGINAS_DIR / "movimientos.py",
-        title="Movimientos",
-        icon=":material/receipt_long:",
-    )
-    presupuesto = st.Page(
-        PAGINAS_DIR / "presupuesto.py",
-        title="Presupuesto",
-        icon=":material/savings:",
-    )
-    proyectos = st.Page(
-        PAGINAS_DIR / "proyectos.py",
-        title="Proyectos",
-        icon=":material/folder_special:",
-    )
-    deseos = st.Page(
-        PAGINAS_DIR / "deseos.py",
-        title="Lista de deseos",
-        icon=":material/favorite:",
-    )
-    metas = st.Page(
-        PAGINAS_DIR / "metas.py",
-        title="Metas",
-        icon=":material/flag:",
-    )
-    patrimonio = st.Page(
-        PAGINAS_DIR / "patrimonio.py",
-        title="Patrimonio",
-        icon=":material/account_balance_wallet:",
-    )
-    suscripciones = st.Page(
-        PAGINAS_DIR / "suscripciones.py",
-        title="Gastos fijos",
-        icon=":material/autorenew:",
-    )
-    pagos = st.Page(
-        PAGINAS_DIR / "pagos.py",
-        title="Pagos del mes",
-        icon=":material/event_upcoming:",
-    )
-    analisis = st.Page(
-        PAGINAS_DIR / "analisis.py",
-        title="Análisis",
-        icon=":material/insights:",
-    )
-    importar = st.Page(
-        PAGINAS_DIR / "importar.py",
-        title="Importar",
-        icon=":material/upload_file:",
-    )
-    catalogos = st.Page(
-        PAGINAS_DIR / "catalogos.py",
-        title="Catálogos",
-        icon=":material/category:",
-    )
-    configuracion = st.Page(
-        PAGINAS_DIR / "configuracion.py",
-        title="Configuración",
-        icon=":material/settings:",
-    )
-
-    firma_lateral("Finanzas", "Control personal")
-
+    paginas = _paginas()
+    # La navegación de Streamlit queda oculta: la dibuja la barra de
+    # actividad, que agrupa por sección y no por página.
     navegacion = st.navigation(
-        {
-            "Resumen": [dashboard, pagos, analisis],
-            "Captura": [movimientos, importar, presupuesto],
-            "Planes": [metas, proyectos, deseos],
-            "Balance": [patrimonio, suscripciones],
-            "Ajustes": [catalogos, configuracion],
-        }
+        [pagina for grupo in paginas.values() for pagina in grupo],
+        position="hidden",
     )
+    actual = next(
+        seccion
+        for seccion in SECCIONES
+        if any(p.url_path == navegacion.url_path for p in paginas[seccion.titulo])
+    )
+
+    # Cada sección recuerda en qué pestaña se quedó: volver a «Registrar»
+    # regresa a Importar si ahí se estaba, como un editor con sus archivos.
+    ultima = st.session_state.setdefault("_ultima_pestana", {})
+    ultima[actual.titulo] = navegacion.url_path
+
+    with st.sidebar:
+        marca_lateral("Finanzas")
+        for seccion in SECCIONES:
+            grupo = paginas[seccion.titulo]
+            destino = next(
+                (p for p in grupo if p.url_path == ultima.get(seccion.titulo)),
+                grupo[0],
+            )
+            clave = "riel_activo" if seccion is actual else "riel"
+            if seccion.abajo:
+                clave += "_abajo"
+            with st.container(key=f"{clave}_{seccion.icono}"):
+                st.page_link(
+                    destino,
+                    label=seccion.titulo,
+                    icon=f":material/{seccion.icono}:",
+                )
+        alternar_riel()
+
+    grupo = paginas[actual.titulo]
+    if len(grupo) > 1:
+        with st.container(horizontal=True, gap=None, key="pestanas"):
+            for pagina in grupo:
+                activa = pagina.url_path == navegacion.url_path
+                with st.container(
+                    key=f"pestana{'_activa' if activa else ''}_{pagina.url_path}",
+                    width="content",
+                ):
+                    st.page_link(pagina, width="content")
+
+    barra_de_estado(actual.titulo, navegacion.title)
 
     navegacion.run()
 

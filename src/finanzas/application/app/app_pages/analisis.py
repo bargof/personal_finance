@@ -19,10 +19,10 @@ from finanzas.application.app.components import (
 # ═══════════════════════════════════════════════════════════
 
 servicios = obtener_servicios()
+st.title("Análisis")
 periodo = selector_periodo()
 tablero = tablero_del_periodo(periodo)
 
-st.title("Análisis")
 st.caption(
     f"Todo lo registrado · {tablero.meses} meses con datos · desglose del gasto"
     if tablero.es_historico

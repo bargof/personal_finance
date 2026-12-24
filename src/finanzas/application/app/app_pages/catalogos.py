@@ -303,7 +303,7 @@ with cuentas_tab:
                 help=(
                     "Como un fondo de ahorro de la empresa. Su saldo no cuenta "
                     "como disponible, y lo que entra en ella no cuenta como "
-                    "ingreso del mes en Pagos del mes."
+                    "ingreso del mes en Pagos y plan."
                 ),
             )
 

@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import html
+from collections.abc import Callable
 from datetime import date
 
 import pandas as pd
 import streamlit as st
 
-from finanzas.application.app.cifras_del_mes import ALTO_CIFRA, nombre_mes
+from finanzas.analytics.aggregations import MESES_ES
+from finanzas.application.app.cifras_del_mes import nombre_mes
 from finanzas.application.app.components import (
     grafico_saldo_proyectado,
+    invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     reportar_error,
     tabla_equivalente,
@@ -21,16 +26,24 @@ from finanzas.application.services.pagos_service import (
     VistaDelPlan,
     es_de_deuda,
 )
-from finanzas.domain.plan import Decision, Resolucion, fin_de_mes
+from finanzas.domain.enums import EstadoPago, TipoCuenta, TipoMovimiento
+from finanzas.domain.plan import (
+    Decision,
+    MesDelPlan,
+    Resolucion,
+    fin_de_mes,
+    mes_siguiente,
+)
 
 # ═══════════════════════════════════════════════════════════
-# Plan de pagos: qué pagar este mes y cómo se ve el resto del año
+# Plan de pagos: la lista del mes y cómo se ve el resto del año
 #
-# Lo primero en la pantalla es la decisión: una fila por cuenta, con
-# pagar, pagar una parte o posponer. Cada cambio rehace el plan y dice
-# a dónde fue a parar lo pospuesto. Nada de esto se registra: es para
-# ver qué pasaría. Lo único que se guarda son esas decisiones, para
-# no repetirlas.
+# Lo primero es la lista: cada cosa que toca pagar, con su casilla.
+# Marcar un cargo es decir «ya lo pagué»; marcar una deuda o un
+# retiro del fondo abre el registro del traspaso, que es lo que de
+# verdad los mueve. Pagar una parte o posponer está en el menú de
+# cada renglón, y cada cambio rehace el plan. Lo que se guarda son
+# esas decisiones y marcas, para no repetirlas.
 # ═══════════════════════════════════════════════════════════
 
 PAGAR = "Pagar"
@@ -63,14 +76,14 @@ def _destino(resolucion: Resolucion, siguiente: str) -> str:
         return "Ya está pagado: no sale de lo que tienes."
     partes = []
     if resolucion.pagado > 0:
-        partes.append(f"Pagas {moneda(resolucion.pagado, decimales=2)}")
+        partes.append(f"Pagas {moneda_md(resolucion.pagado, decimales=2)}")
     if resolucion.pospuesto > 0:
         partes.append(
-            f"pasan {moneda(resolucion.pospuesto, decimales=2)} a {siguiente}"
+            f"pasan {moneda_md(resolucion.pospuesto, decimales=2)} a {siguiente}"
         )
     if resolucion.falta > 0:
         partes.append(
-            f"no alcanza: faltan {moneda(resolucion.falta, decimales=2)}, que "
+            f"no alcanza: faltan {moneda_md(resolucion.falta, decimales=2)}, que "
             f"quedan como deuda nueva a pagar en {siguiente}"
         )
     if not partes:
@@ -86,124 +99,6 @@ def _mes_anterior(mes: date) -> date:
 
 def _clave_widget(prefijo: str, mes: date, clave: str) -> str:
     return f"{prefijo}_{mes:%Y-%m}_{clave}"
-
-
-def _decidir(
-    mes: date,
-    resolucion: Resolucion,
-    destino: str,
-    decidido: tuple[str, float | None] | None,
-    en_curso: bool = False,
-) -> None:
-    """
-    Una fila: el concepto, su prioridad, el selector y lo que pasa después.
-
-    `en_curso` dice si es el mes de hoy visto con lo registrado: entonces
-    al pagar una parte se guarda cuánto se debe, para que lo que se abone
-    después cuente para esa parte.
-
-    El selector enseña lo que el usuario decidió, si decidió algo, y no
-    lo que resulta de ello: pagar «una parte» de 4,000 por 4,000 sigue
-    siendo lo que eligió, y deducirlo del pago lo devolvería a «Pagar» y
-    le escondería el campo del monto.
-    """
-    servicios = obtener_servicios()
-    obligacion = resolucion.obligacion
-    se_puede = obligacion.puede_posponerse(fin_de_mes(mes))
-    deuda = es_de_deuda(obligacion.clave)
-    if decidido is not None:
-        actual = ETIQUETA_DE[Decision(decidido[0])]
-    else:
-        actual = _estado_actual(resolucion)
-    # Una deuda no se marca «Pagado»: lo pagado lo dice su saldo. Sólo se
-    # enseña si ya estaba así, para poder cambiarlo.
-    opciones = (
-        [PAGAR, PARTE]
-        + ([POSPONER] if se_puede else [])
-        + ([PAGADO] if not deuda or actual == PAGADO else [])
-    )
-    if actual not in opciones:
-        actual = PAGAR
-    monto_decidido = (
-        float(decidido[1])
-        if decidido is not None and decidido[1] is not None
-        else float(resolucion.pagado)
-    )
-
-    with st.container(border=True):
-        columnas = st.columns([3, 3, 2])
-        with columnas[0]:
-            st.markdown(
-                f"**{obligacion.concepto}** · {moneda(obligacion.monto, decimales=2)}"
-            )
-            detalles = [obligacion.origen]
-            if obligacion.vence is not None:
-                detalles.append(f"vence {obligacion.vence:%d/%m}")
-            if obligacion.arrastrada:
-                detalles.append("viene del mes anterior")
-            if obligacion.del_mes_anterior:
-                detalles.append("sin registro de pago")
-            detalles.append(
-                "decidiste tú" if resolucion.manual else f"sugerido: {actual.lower()}"
-            )
-            st.caption(" · ".join(detalles))
-            if deuda:
-                st.caption(
-                    "¿Ya pagaste algo? Verifica el saldo de la cuenta en "
-                    "Patrimonio y esto baja solo."
-                )
-        with columnas[1]:
-            elegido = st.segmented_control(
-                "Qué hacer",
-                opciones,
-                default=actual,
-                key=_clave_widget("decision", mes, obligacion.clave),
-                label_visibility="collapsed",
-            )
-            monto_parte = None
-            if elegido == PARTE:
-                monto_parte = st.number_input(
-                    "Cuánto pagas ahora",
-                    min_value=0.0,
-                    max_value=float(obligacion.monto),
-                    value=min(monto_decidido, float(obligacion.monto)),
-                    step=100.0,
-                    format="%.2f",
-                    key=_clave_widget("parte", mes, obligacion.clave),
-                )
-        with columnas[2]:
-            st.caption(resolucion.razon)
-            if elegido == PARTE and resolucion.pagado + 0.005 < monto_decidido:
-                st.caption(
-                    f"Sólo alcanza para {moneda(resolucion.pagado, decimales=2)}."
-                )
-            st.markdown(destino)
-
-    if elegido is None:
-        return
-    cambio_decision = elegido != actual
-    cambio_monto = (
-        elegido == PARTE
-        and monto_parte is not None
-        and abs(monto_parte - monto_decidido) > 0.005
-    )
-    if not (cambio_decision or cambio_monto):
-        return
-
-    try:
-        servicios.pagos.decidir(
-            mes,
-            obligacion.clave,
-            str(DECISION_DE[elegido]),
-            monto_parte if elegido == PARTE else None,
-            base=float(obligacion.monto) if en_curso else None,
-        )
-    except ValueError as error:
-        reportar_error(error)
-        return
-    for prefijo in ("decision", "parte"):
-        st.session_state.pop(_clave_widget(prefijo, mes, obligacion.clave), None)
-    st.rerun()
 
 
 def _simulados() -> None:
@@ -236,7 +131,7 @@ def _simulados() -> None:
                 destino = f" · al {fila.cuenta}" if fila.cuenta else ""
                 tipo = "Aportación" if fila.tipo == "aportacion" else "Ingreso"
                 st.markdown(
-                    f"**{fila.concepto}** · {moneda(fila.monto, decimales=2)} · "
+                    f"**{fila.concepto}** · {moneda_md(fila.monto, decimales=2)} · "
                     f"{tipo} {cuando}{destino}"
                 )
             with columnas[1]:
@@ -309,7 +204,9 @@ def _gastos_planeados(mes: date) -> None:
         for fila in gastos.itertuples():
             columnas = st.columns([4, 1])
             with columnas[0]:
-                st.markdown(f"**{fila.concepto}** · {moneda(fila.monto, decimales=2)}")
+                st.markdown(
+                    f"**{fila.concepto}** · {moneda_md(fila.monto, decimales=2)}"
+                )
             with columnas[1]:
                 if st.button(
                     "Quitar",
@@ -374,13 +271,13 @@ def _retiro_simulado(mes: date, hoy: date, desde: date, final: date) -> None:
         for aportacion in aportaciones:
             st.caption(
                 f"Entra al fondo: {aportacion['concepto']}, "
-                f"{moneda(aportacion['monto'], decimales=2)} el "
+                f"{moneda_md(aportacion['monto'], decimales=2)} el "
                 f"{aportacion['fecha']:%d/%m} (simulado)."
             )
         for cuenta, monto in servicios.pagos.liquidaciones_del_mes(mes, desde):
             st.success(
                 f"En diciembre se liquida {cuenta}: lo que no retiraste, "
-                f"{moneda(monto, decimales=2)}, entra como ingreso el "
+                f"{moneda_md(monto, decimales=2)}, entra como ingreso el "
                 f"{min(DIA_LIQUIDACION_FONDO, fin_de_mes(mes).day)}/{mes:%m} y el "
                 "fondo queda en cero (simulado).",
                 icon=":material/savings:",
@@ -398,7 +295,7 @@ def _retiro_simulado(mes: date, hoy: date, desde: date, final: date) -> None:
                     disabled=not se_puede,
                     key=f"retiro_{mes:%Y-%m}_{fondo.cuenta_id}",
                     help=(
-                        f"Hoy tiene {moneda(fondo.saldo, decimales=2)}; con las "
+                        f"Hoy tiene {moneda_md(fondo.saldo, decimales=2)}; con las "
                         "aportaciones simuladas va creciendo mes a mes, y la "
                         "de este mes ya cuenta para retirar."
                     ),
@@ -425,12 +322,12 @@ def _retiro_simulado(mes: date, hoy: date, desde: date, final: date) -> None:
                         f"Ya pasó el {DIA_LIMITE_RETIRO}: este mes no se puede "
                         "pedir. Elige un mes siguiente."
                         if not actual
-                        else f"Pedido a tiempo: entran {moneda(actual)} el "
+                        else f"Pedido a tiempo: entran {moneda_md(actual)} el "
                         f"{DIA_ABONO_RETIRO}."
                     )
                 elif actual:
                     st.caption(
-                        f"Entran {moneda(actual, decimales=2)} el "
+                        f"Entran {moneda_md(actual, decimales=2)} el "
                         f"{min(DIA_ABONO_RETIRO, fin_de_mes(mes).day)}/"
                         f"{mes:%m}."
                     )
@@ -446,396 +343,786 @@ def _retiro_simulado(mes: date, hoy: date, desde: date, final: date) -> None:
         )
 
 
-def _tabla_resoluciones(resoluciones: list[Resolucion]) -> None:
-    """Qué se paga de cada concepto en un mes, sin poder cambiarlo."""
-    st.dataframe(
-        pd.DataFrame(
-            [
-                {
-                    "concepto": r.obligacion.concepto
-                    + (" (atrasado)" if r.obligacion.atrasada else "")
-                    + (" (ya pagado)" if r.ya_pagado else ""),
-                    "monto": r.obligacion.monto,
-                    "pagas": r.pagado,
-                    "pospones": r.pospuesto,
-                    "falta": r.falta,
-                    "por_que": r.razon,
-                }
-                for r in resoluciones
-            ],
-            columns=["concepto", "monto", "pagas", "pospones", "falta", "por_que"],
-        ),
-        hide_index=True,
-        column_config={
-            "concepto": st.column_config.TextColumn("Concepto", width="medium"),
-            "monto": st.column_config.NumberColumn("Monto", format="$%.2f"),
-            "pagas": st.column_config.NumberColumn("Pagas", format="$%.2f"),
-            "pospones": st.column_config.NumberColumn("Pospones", format="$%.2f"),
-            "falta": st.column_config.NumberColumn("Falta", format="$%.2f"),
-            "por_que": st.column_config.TextColumn("Por qué", width="medium"),
-        },
+#: Lo que una casilla de deuda o de retiro deja pedido: registrar el
+#: traspaso. Va por la sesión porque la casilla lo pide en su callback y
+#: el diálogo sólo se puede abrir mientras corre la página.
+POR_REGISTRAR = "plan_por_registrar"
+AVISO_PLAN = "plan_aviso"
+
+
+def _escapar(texto: str) -> str:
+    """Un concepto como etiqueta de casilla: el markdown no lo debe leer."""
+    for caracter in "\\`*_~[]#$":
+        texto = texto.replace(caracter, f"\\{caracter}")
+    return texto
+
+
+def _id_de_deuda(clave: str) -> int:
+    """La cuenta de una deuda del plan: «tarjeta:4», «exigible:4», «parcialidad:4:…»."""
+    return int(clave.split(":")[1])
+
+
+def _al_marcar(mes: date, clave: str, clave_widget: str) -> None:
+    """
+    La casilla de algo que no es deuda: marcarla es «ya lo pagué».
+
+    Desmarcarla lo regresa a por pagar. Corre como callback, antes de la
+    página, así que la lista ya sale con el cambio.
+    """
+    servicios = obtener_servicios()
+    marcado = bool(st.session_state.get(clave_widget))
+    try:
+        if marcado:
+            servicios.pagos.decidir(mes, clave, str(Decision.PAGADO))
+        else:
+            servicios.pagos.desmarcar_pagado(mes, clave)
+    except ValueError as error:
+        st.session_state[clave_widget] = not marcado
+        st.session_state[AVISO_PLAN] = str(error)
+        return
+    for prefijo in ("decision", "parte"):
+        st.session_state.pop(_clave_widget(prefijo, mes, clave), None)
+
+
+def _pedir_registro(clave_widget: str, pedido: dict[str, object]) -> None:
+    """
+    La casilla de una deuda o de un retiro: abre el registro del traspaso.
+
+    No se tacha sola: lo pagado a una tarjeta lo dice el traspaso que se
+    registra —baja lo que se debe—, y eso lo hace el diálogo. Si se cierra
+    sin registrar, la casilla queda como estaba.
+    """
+    st.session_state[clave_widget] = False
+    st.session_state[POR_REGISTRAR] = pedido
+
+
+@st.dialog("Registrar el traspaso")
+def _registrar_traspaso(pedido: dict[str, object]) -> None:
+    """
+    Registra de verdad el pago a una deuda o el retiro de un fondo.
+
+    Es un traspaso entre cuentas propias, no un gasto: el gasto ya se
+    contó cuando se cargó a la tarjeta. Al registrarlo baja lo que se
+    debe —o lo que tiene el fondo— y la lista lo tacha.
+    """
+    servicios = obtener_servicios()
+    catalogos = servicios.catalogos.opciones_captura()
+    origen_fijo = pedido.get("origen_id")
+    destino_fijo = pedido.get("destino_id")
+    cuentas = {
+        str(fila.nombre): int(fila.id)
+        for fila in catalogos["cuentas"].itertuples()
+        if TipoCuenta(fila.tipo).es_liquida
+        and int(fila.id) not in (origen_fijo, destino_fijo)
+    }
+    traspasos = catalogos["categorias"][
+        catalogos["categorias"]["tipo"] == str(TipoMovimiento.TRANSFERENCIA)
+    ]
+
+    st.markdown(f"**{_escapar(str(pedido['concepto']))}**")
+    if not cuentas or traspasos.empty:
+        st.warning(
+            "Falta una cuenta de la que salga el dinero o una categoría de "
+            "traspaso en **Ajustes → Catálogos**.",
+            icon=":material/warning:",
+        )
+        return
+
+    if origen_fijo is None:
+        elegida = st.selectbox("Sale de", list(cuentas), key="traspaso_origen")
+        origen, destino = cuentas[elegida], int(destino_fijo)
+    else:
+        elegida = st.selectbox("Entra a", list(cuentas), key="traspaso_destino")
+        origen, destino = int(origen_fijo), cuentas[elegida]
+    monto = st.number_input(
+        "Monto",
+        min_value=0.01,
+        value=max(float(pedido["monto"]), 0.01),
+        step=100.0,
+        format="%.2f",
+        key="traspaso_monto",
+    )
+    fecha = st.date_input(
+        "Fecha",
+        value=date.today(),
+        max_value=date.today(),
+        format="DD/MM/YYYY",
+        key="traspaso_fecha",
+    )
+    st.caption("Se registra como un traspaso entre tus cuentas: no es un gasto más.")
+    if st.button("Registrar", type="primary", icon=":material/check:"):
+        try:
+            servicios.movimientos.registrar(
+                fecha=fecha,
+                tipo=str(TipoMovimiento.TRANSFERENCIA),
+                monto=float(monto),
+                categoria_id=int(traspasos.iloc[0]["id"]),
+                cuenta_id=origen,
+                cuenta_destino_id=destino,
+                descripcion=str(pedido["descripcion"]),
+            )
+        except ValueError as error:
+            reportar_error(error)
+        else:
+            invalidar_datos()
+            st.rerun()
+
+
+def _renglon(
+    clave_widget: str,
+    concepto: str,
+    monto: str,
+    detalle: str,
+    hecho: bool,
+    *,
+    al_marcar: Callable[..., None] | None = None,
+    args: tuple = (),
+    bloqueado: bool = False,
+    ayuda: str | None = None,
+    opciones: Callable[[], None] | None = None,
+) -> None:
+    """
+    Un renglón de la lista: casilla, concepto, monto y lo que hay que saber.
+
+    Lo hecho sale tachado y en gris; lo pendiente, con un menú para pagar
+    una parte o posponerlo.
+    """
+    with st.container(key=f"plan_{'hecho' if hecho else 'pendiente'}_{clave_widget}"):
+        columnas = st.columns([12, 3, 1], vertical_alignment="center", gap="small")
+        with columnas[0]:
+            etiqueta = _escapar(concepto)
+            # Sin `value` si la casilla ya existe: lo manda la sesión, y
+            # pasarlo otra vez hace que Streamlit avise.
+            inicial = {} if clave_widget in st.session_state else {"value": hecho}
+            st.checkbox(
+                f"~~{etiqueta}~~" if hecho else etiqueta,
+                key=clave_widget,
+                on_change=al_marcar,
+                args=args,
+                disabled=bloqueado,
+                help=ayuda,
+                **inicial,
+            )
+            if detalle:
+                st.caption(detalle)
+        with columnas[1]:
+            st.markdown(
+                f'<div class="plan-monto">{html.escape(monto)}</div>',
+                unsafe_allow_html=True,
+            )
+        with columnas[2]:
+            if opciones is not None:
+                with st.popover(
+                    "", icon=":material/more_horiz:", help="Pagar una parte o posponer"
+                ):
+                    opciones()
+
+
+def _opciones(
+    mes: date,
+    resolucion: Resolucion,
+    destino: str,
+    decidido: tuple[str, float | None] | None,
+    en_curso: bool,
+) -> None:
+    """
+    Qué hacer con un concepto: pagarlo, pagar una parte o posponerlo.
+
+    `en_curso` dice si es el mes de hoy visto con lo registrado: entonces
+    al pagar una parte se guarda cuánto se debe, para que lo que se abone
+    después cuente para esa parte.
+
+    El selector enseña lo que el usuario decidió, si decidió algo, y no
+    lo que resulta de ello: pagar «una parte» de 4,000 por 4,000 sigue
+    siendo lo que eligió, y deducirlo del pago lo devolvería a «Pagar» y
+    le escondería el campo del monto. «Ya lo pagué» no está aquí: es la
+    casilla.
+    """
+    servicios = obtener_servicios()
+    obligacion = resolucion.obligacion
+    se_puede = obligacion.puede_posponerse(fin_de_mes(mes))
+    if decidido is not None and Decision(decidido[0]) != Decision.PAGADO:
+        actual = ETIQUETA_DE[Decision(decidido[0])]
+    else:
+        actual = _estado_actual(resolucion)
+    opciones = [PAGAR, PARTE] + ([POSPONER] if se_puede else [])
+    if actual not in opciones:
+        actual = PAGAR
+    monto_decidido = (
+        float(decidido[1])
+        if decidido is not None and decidido[1] is not None
+        else float(resolucion.pagado)
     )
 
+    elegido = st.segmented_control(
+        "Qué hacer",
+        opciones,
+        default=actual,
+        key=_clave_widget("decision", mes, obligacion.clave),
+    )
+    monto_parte = None
+    if elegido == PARTE:
+        monto_parte = st.number_input(
+            "Cuánto pagas ahora",
+            min_value=0.0,
+            max_value=float(obligacion.monto),
+            value=min(monto_decidido, float(obligacion.monto)),
+            step=100.0,
+            format="%.2f",
+            key=_clave_widget("parte", mes, obligacion.clave),
+        )
+        if resolucion.pagado + 0.005 < monto_decidido:
+            st.caption(
+                f"Sólo alcanza para {moneda_md(resolucion.pagado, decimales=2)}."
+            )
+    st.caption(f"{resolucion.razon} · {destino}")
+    if not se_puede:
+        st.caption("Este no se puede posponer.")
 
-def dibujar_plan(vista: VistaDelPlan, hoy: date) -> None:
-    """La pestaña del plan: decidir, ver las acciones y cómo termina el año."""
+    if elegido is None:
+        return
+    cambio_decision = elegido != actual
+    cambio_monto = (
+        elegido == PARTE
+        and monto_parte is not None
+        and abs(monto_parte - monto_decidido) > 0.005
+    )
+    if not (cambio_decision or cambio_monto):
+        return
+
+    try:
+        servicios.pagos.decidir(
+            mes,
+            obligacion.clave,
+            str(DECISION_DE[elegido]),
+            monto_parte if elegido == PARTE else None,
+            base=float(obligacion.monto) if en_curso else None,
+        )
+    except ValueError as error:
+        reportar_error(error)
+        return
+    for prefijo in ("decision", "parte"):
+        st.session_state.pop(_clave_widget(prefijo, mes, obligacion.clave), None)
+    st.rerun()
+
+
+def _detalle(resolucion: Resolucion, actual: str, destino: str) -> str:
+    """La línea gris bajo el concepto: de dónde viene, cuándo vence, qué pasa."""
+    obligacion = resolucion.obligacion
+    partes = [obligacion.origen]
+    if obligacion.vence is not None:
+        partes.append(f"vence {obligacion.vence:%d/%m}")
+    if obligacion.arrastrada:
+        partes.append("viene del mes anterior")
+    if resolucion.manual:
+        partes.append(f"decidiste: {actual.lower()}")
+    if (
+        resolucion.pospuesto > 0
+        or resolucion.falta > 0
+        or (0 < resolucion.pagado + 0.005 < obligacion.monto)
+    ):
+        partes.append(destino)
+    return " · ".join(partes)
+
+
+def _monto_de(resolucion: Resolucion) -> str:
+    """Lo que se paga del concepto; si es una parte, de cuánto."""
+    total = resolucion.obligacion.monto
+    if 0 < resolucion.pagado + 0.005 < total:
+        return (
+            f"{moneda(resolucion.pagado, decimales=2)} de {moneda(total, decimales=2)}"
+        )
+    return moneda(total, decimales=2)
+
+
+def _lista_del_mes(
+    mes_plan: MesDelPlan,
+    siguiente: str,
+    hoy: date,
+    en_curso: bool,
+) -> None:
+    """
+    La lista del mes: lo pendiente arriba, lo hecho abajo y tachado.
+
+    Lo pendiente es cada concepto del plan sin pagar, y los retiros del
+    fondo que se simulan. Lo hecho es lo marcado como pagado y, en el mes
+    en curso, lo que ya dicen los registros: los cargos fijos pagados, los
+    traspasos a una deuda y lo que se retiró del fondo. Una deuda o un
+    retiro no se marcan: se registra el traspaso, que es lo que los mueve.
+    """
+    servicios = obtener_servicios()
+    mes = mes_plan.mes
+    decisiones = servicios.pagos.decisiones(mes)
+
+    pendientes: list[Callable[[], None]] = []
+    hechos: list[Callable[[], None]] = []
+    anteriores: list[Callable[[], None]] = []
+
+    def de_resolucion(resolucion: Resolucion) -> Callable[[], None]:
+        obligacion = resolucion.obligacion
+        clave_widget = _clave_widget("hecho", mes, obligacion.clave)
+        destino = _destino(resolucion, siguiente)
+        decidido = decisiones.get(obligacion.clave)
+        actual = (
+            ETIQUETA_DE[Decision(decidido[0])]
+            if decidido is not None
+            else _estado_actual(resolucion)
+        )
+        if resolucion.ya_pagado:
+            return lambda: _renglon(
+                clave_widget,
+                obligacion.concepto,
+                moneda(obligacion.monto, decimales=2),
+                f"{obligacion.origen} · marcado como pagado",
+                True,
+                al_marcar=_al_marcar,
+                args=(mes, obligacion.clave, clave_widget),
+                ayuda="Desmárcalo si todavía no lo pagas.",
+            )
+        if es_de_deuda(obligacion.clave):
+            pedido = {
+                "concepto": obligacion.concepto,
+                "descripcion": f"Pago de {obligacion.concepto}",
+                "monto": float(resolucion.pagado or obligacion.monto),
+                "destino_id": _id_de_deuda(obligacion.clave),
+            }
+            return lambda: _renglon(
+                clave_widget,
+                obligacion.concepto,
+                _monto_de(resolucion),
+                _detalle(resolucion, actual, destino),
+                False,
+                al_marcar=_pedir_registro,
+                args=(clave_widget, pedido),
+                bloqueado=not en_curso,
+                ayuda=(
+                    "Márcalo al pagar: registras el traspaso a esta cuenta y lo "
+                    "que debes baja. También baja si verificas el saldo de la "
+                    "cuenta en Saldos y deudas."
+                    if en_curso
+                    else "Se marca cuando llegue el mes y lo pagues."
+                ),
+                opciones=lambda: _opciones(
+                    mes, resolucion, destino, decidido, en_curso
+                ),
+            )
+        return lambda: _renglon(
+            clave_widget,
+            obligacion.concepto,
+            _monto_de(resolucion),
+            _detalle(resolucion, actual, destino),
+            False,
+            al_marcar=_al_marcar,
+            args=(mes, obligacion.clave, clave_widget),
+            ayuda="Márcalo cuando lo pagues.",
+            opciones=lambda: _opciones(mes, resolucion, destino, decidido, en_curso),
+        )
+
+    for resolucion in mes_plan.resoluciones:
+        renglon = de_resolucion(resolucion)
+        if resolucion.ya_pagado:
+            hechos.append(renglon)
+        elif resolucion.obligacion.del_mes_anterior:
+            anteriores.append(renglon)
+        else:
+            pendientes.append(renglon)
+
+    # Los retiros del fondo que se simulan este mes: un paso del plan.
+    for fondo in servicios.pagos.fondos(hoy).itertuples():
+        simulado = servicios.pagos.retiro_simulado(mes, int(fondo.cuenta_id))
+        if not simulado:
+            continue
+        retirado = (
+            servicios.pagos.retirado_del_fondo(mes, int(fondo.cuenta_id), hoy)
+            if en_curso
+            else 0.0
+        )
+        clave_widget = _clave_widget("hecho_retiro", mes, str(fondo.cuenta_id))
+        concepto = f"Retirar de {fondo.cuenta}"
+        if retirado + 0.005 >= simulado:
+            hechos.append(
+                lambda c=concepto, w=clave_widget, r=retirado: _renglon(
+                    w,
+                    c,
+                    moneda(r, decimales=2),
+                    "Ya lo retiraste",
+                    True,
+                    bloqueado=True,
+                )
+            )
+            continue
+        falta = round(simulado - retirado, 2)
+        pedido = {
+            "concepto": concepto,
+            "descripcion": f"Retiro de {fondo.cuenta}",
+            "monto": falta,
+            "origen_id": int(fondo.cuenta_id),
+        }
+        pendientes.append(
+            lambda c=concepto, w=clave_widget, f=falta, p=pedido, r=retirado: _renglon(
+                w,
+                c,
+                moneda(f, decimales=2),
+                "Paso del plan · se pide antes del "
+                f"{DIA_LIMITE_RETIRO} y entra el {DIA_ABONO_RETIRO}"
+                + (f" · ya retiraste {moneda_md(r, decimales=2)}" if r else ""),
+                False,
+                al_marcar=_pedir_registro,
+                args=(w, p),
+                bloqueado=not en_curso,
+                ayuda="Márcalo al retirar: registras el traspaso desde el fondo.",
+            )
+        )
+
+    # Lo que los registros ya dicen que se pagó este mes.
+    if en_curso:
+        calendario = servicios.pagos.calendario(mes, hoy)
+        if not calendario.empty:
+            for cargo in calendario[
+                calendario["estado"] == str(EstadoPago.PAGADO)
+            ].itertuples():
+                pagado_el = (
+                    f"pagado el {pd.Timestamp(cargo.pagado_el):%d/%m}"
+                    if pd.notna(cargo.pagado_el)
+                    else "pagado"
+                )
+                hechos.append(
+                    lambda c=cargo, t=pagado_el: _renglon(
+                        f"fijo_pagado_{c.id}_{c.fecha}",
+                        str(c.servicio),
+                        moneda(float(c.monto), decimales=2),
+                        f"{c.clase} · {t}",
+                        True,
+                        bloqueado=True,
+                        ayuda="Lo dice el movimiento que registraste.",
+                    )
+                )
+        for pago in servicios.pagos.pagos_a_deudas(mes, hoy).itertuples():
+            hechos.append(
+                lambda p=pago: _renglon(
+                    f"pago_deuda_{p.id}",
+                    f"Pago de {p.cuenta_destino}",
+                    moneda(float(p.monto), decimales=2),
+                    f"Desde {p.cuenta} el {p.fecha:%d/%m}",
+                    True,
+                    bloqueado=True,
+                    ayuda="Lo dice el traspaso que registraste.",
+                )
+            )
+
+    total = len(pendientes) + len(anteriores) + len(hechos)
+    if not total:
+        st.success(
+            f"No hay nada por pagar en {nombre_mes(mes)}.",
+            icon=":material/check_circle:",
+        )
+        return
+
+    st.progress(
+        len(hechos) / total,
+        text=f"{len(hechos)} de {total} hechos",
+    )
+
+    aviso = st.session_state.pop(AVISO_PLAN, None)
+    if aviso:
+        st.warning(aviso, icon=":material/warning:")
+
+    with st.container(border=True, key="plan_lista"):
+        if anteriores:
+            st.markdown(f"**¿Ya pagaste esto de {nombre_mes(_mes_anterior(mes))}?**")
+            st.caption(
+                "No hay registro de que lo hayas pagado. Si ya lo pagaste, márcalo; "
+                "si no, decide en ⋯ si lo pagas ahora, una parte o lo pospones."
+            )
+            for renglon in anteriores:
+                renglon()
+            if pendientes:
+                st.markdown(f"**Lo de {nombre_mes(mes)}**")
+        for renglon in pendientes:
+            renglon()
+        for renglon in hechos:
+            renglon()
+
+    pedido = st.session_state.pop(POR_REGISTRAR, None)
+    if pedido:
+        _registrar_traspaso(pedido)
+
+
+#: La clave del selector de año: la página la lee antes de armar el plan,
+#: para proyectarlo justo hasta el diciembre de ese año.
+CLAVE_ANIO = "plan_anio"
+
+
+def anios_del_plan(hoy: date, desde: date) -> list[int]:
+    """Los años que se pueden planear: el del arranque, el de hoy y el siguiente."""
+    return sorted({desde.year, hoy.year, hoy.year + 1})
+
+
+def anio_elegido(hoy: date, desde: date) -> int:
+    """El año que se está planeando; si no se ha elegido, el de hoy."""
+    elegido = st.session_state.get(CLAVE_ANIO)
+    anios = anios_del_plan(hoy, desde)
+    if elegido is not None and int(elegido) in anios:
+        return int(elegido)
+    return hoy.year
+
+
+def dibujar_plan(vista: VistaDelPlan, hoy: date, anio: int) -> None:
+    """
+    El plan del año: la lista de cada mes para ir tachando y cómo termina.
+
+    Se planea por año: arriba se elige cuál, y el plan llega hasta su
+    diciembre. La lista es lo principal; lo demás —ajustar el plan, la
+    proyección— está a un clic, sin competir con ella.
+    """
     servicios = obtener_servicios()
     plan = vista.meses
     if not plan:
         st.info("No hay nada que planear todavía.", icon=":material/info:")
         return
 
+    anios = [str(a) for a in anios_del_plan(hoy, vista.desde)]
+    st.segmented_control(
+        "Año",
+        anios,
+        default=str(anio),
+        key=CLAVE_ANIO,
+        label_visibility="collapsed",
+        help="El plan llega hasta diciembre del año que elijas.",
+    )
+
     flujo = servicios.pagos.flujo_del_plan(plan, vista.desde)
-    cierre = servicios.pagos.cierre_del_plan(plan)
     final = nombre_mes(plan[-1].mes)
     actual = date(hoy.year, hoy.month, 1)
 
-    # ── 1. Decidir, mes por mes ─────────────────────────
-    rotulo("Decide qué pagar cada mes")
-    st.caption(
-        "Elige un mes y decide en cada cuenta si la pagas, pagas una parte o la "
-        "pospones; si ya pagaste un cargo, márcalo «Pagado» (una tarjeta o un "
-        "préstamo, no: verifica su saldo y baja solo). Posponer es dejarlo para "
-        "el mes siguiente: ahí aparece como algo que toca pagar, y si quieres "
-        "volver a posponerlo lo decides en ese mes. Viene con una sugerencia "
-        "—primero lo que no se puede posponer, luego las tarjetas, al final lo "
-        "que puede esperar— y cada cambio recalcula todo lo que sigue. Es sólo "
-        "un plan: no registra ningún pago."
-    )
+    pestana_lista, pestana_anio = st.tabs(["Lista del mes", f"Cómo termina {anio}"])
 
-    with st.expander(
-        "Lo que la simulación supone: ingresos y aportaciones",
-        icon=":material/science:",
-    ):
-        _simulados()
-
-    # Con lo planeado arranca en el mes anterior; se abre en el de hoy.
-    nombres = [nombre_mes(m.mes) for m in plan]
-    defecto = next(
-        (n for n, m in zip(nombres, plan, strict=True) if m.mes == actual),
-        nombres[0],
-    )
-    elegido_nombre = (
-        st.segmented_control(
-            "Mes",
-            nombres,
-            default=defecto,
-            key=f"plan_mes_{vista.desde:%Y-%m-%d}",
+    with pestana_lista:
+        # Los meses del año elegido. Con lo planeado arranca en el mes
+        # anterior; se abre en el de hoy, o en enero si el año es otro.
+        del_anio = [m for m in plan if m.mes.year == anio]
+        if not del_anio:
+            st.info(f"{anio} ya no tiene meses por planear.", icon=":material/info:")
+            del_anio = plan[-1:]
+        nombres = [MESES_ES[m.mes.month - 1] for m in del_anio]
+        defecto = next(
+            (n for n, m in zip(nombres, del_anio, strict=True) if m.mes == actual),
+            nombres[0],
         )
-        or defecto
-    )
-    indice = nombres.index(elegido_nombre)
-    del_mes = plan[indice]
-    siguiente = nombres[indice + 1] if indice + 1 < len(nombres) else "después"
-
-    if del_mes.mes < actual:
-        st.info(
-            f"{elegido_nombre.capitalize()} ya pasó y lo ves como lo planeaste, "
-            "desde su día 1: lo que sigue hereda esta simulación, no lo que "
-            "registraste. Marca «Pagado» lo que sí pagaste. Para ver lo que de "
-            "verdad tienes, elige «Con lo registrado» arriba.",
-            icon=":material/history:",
-        )
-
-    _retiro_simulado(del_mes.mes, hoy, vista.desde, plan[-1].mes)
-
-    # Con qué se cuenta ese mes, para decidir sabiendo cuánto hay.
-    hoy_con_lo_registrado = vista.con_lo_registrado and del_mes.mes == actual
-    tarjetas = st.columns(4)
-    with tarjetas[0], st.container(border=True):
-        st.metric(
-            "Tienes para pagar",
-            moneda(del_mes.disponible),
-            delta=(
-                f"{moneda(del_mes.efectivo_inicial)} + "
-                f"{moneda(del_mes.ingresos)} que entran"
-            ),
-            help=(
-                "Lo que hay hoy en tus cuentas más lo que falta por llegar este "
-                "mes. Una quincena cuya fecha ya pasó y no registraste no se suma "
-                "si verificaste el saldo de su cuenta ese día o después: ese "
-                "saldo ya la trae. Si tu último saldo verificado es de antes, sí "
-                "se suma, porque lo disponible todavía no la tiene."
-                if hoy_con_lo_registrado
-                else "Con lo que empiezas el mes más lo que entra: tus ingresos "
-                "fijos y lo simulado —un retiro del fondo, el aguinaldo, la "
-                "liquidación del fondo en diciembre—."
-            ),
-            delta_color="off",
-            delta_arrow="off",
-            height=ALTO_CIFRA,
-        )
-    # «Vas a pagar» es lo que se decidió o toca pagar, alcance o no: si
-    # fuera sólo lo que alcanza, nunca pasaría de lo que tienes y el
-    # faltante quedaría escondido.
-    with tarjetas[1], st.container(border=True):
-        st.metric(
-            "Vas a pagar",
-            moneda(del_mes.a_pagar),
-            delta="lo que decidiste y lo que no se pospone",
-            delta_color="off",
-            delta_arrow="off",
-            height=ALTO_CIFRA,
-            help=(
-                "Todo lo que en este mes pagas o toca pagar. No cuenta lo que pospones."
-            ),
-        )
-    with tarjetas[2], st.container(border=True):
-        alcanza = del_mes.balance >= 0
-        st.metric(
-            "Te queda" if alcanza else "Te falta",
-            moneda(del_mes.balance),
-            delta="alcanza" if alcanza else "no alcanza",
-            delta_color="normal" if alcanza else "inverse",
-            delta_arrow="off",
-            height=ALTO_CIFRA,
-            help="Lo que tienes menos lo que vas a pagar.",
-        )
-    with tarjetas[3], st.container(border=True):
-        faltante_que_pasa = del_mes.falta
-        st.metric(
-            f"Pospones a {siguiente}",
-            moneda(del_mes.pospuesto),
-            delta=(
-                f"y pasan {moneda(faltante_que_pasa)} que no alcanzaron"
-                if faltante_que_pasa
-                else "a pagar ese mes"
-            ),
-            delta_color="off",
-            delta_arrow="off",
-            height=ALTO_CIFRA,
-        )
-
-    _gastos_planeados(del_mes.mes)
-
-    filas = del_mes.resoluciones
-
-    decisiones = servicios.pagos.decisiones(del_mes.mes)
-    if not filas:
-        st.success(
-            f"No hay nada por pagar en {elegido_nombre}.",
-            icon=":material/check_circle:",
-        )
-
-    # Lo que quedó del mes anterior sin registro de pago va primero, como
-    # pregunta: puede que ya se haya pagado y sólo falte registrarlo.
-    anteriores = [r for r in filas if r.obligacion.del_mes_anterior]
-    if anteriores:
-        st.markdown(
-            f"**¿Ya pagaste esto de {nombre_mes(_mes_anterior(del_mes.mes))}?**"
-        )
-        st.caption(
-            "No hay registro de que lo hayas pagado. Si ya lo pagaste, márcalo "
-            "«Pagado» y no sale de lo que tienes —si es una tarjeta o un "
-            "préstamo, verifica su saldo en Patrimonio—; si no, decide si lo "
-            "pagas ahora, una parte o lo pospones."
-        )
-        for resolucion in anteriores:
-            _decidir(
-                del_mes.mes,
-                resolucion,
-                _destino(resolucion, siguiente),
-                decisiones.get(resolucion.obligacion.clave),
-                en_curso=hoy_con_lo_registrado,
+        elegido_nombre = (
+            st.segmented_control(
+                "Mes",
+                nombres,
+                default=defecto,
+                key=f"plan_mes_{vista.desde:%Y-%m-%d}_{anio}",
+                label_visibility="collapsed",
             )
-        st.markdown(f"**Lo de {elegido_nombre}**")
-    for resolucion in filas:
-        if resolucion.obligacion.del_mes_anterior:
-            continue
-        _decidir(
-            del_mes.mes,
-            resolucion,
-            _destino(resolucion, siguiente),
-            decisiones.get(resolucion.obligacion.clave),
-            en_curso=hoy_con_lo_registrado,
+            or defecto
         )
+        del_mes = del_anio[nombres.index(elegido_nombre)]
+        elegido_nombre = nombre_mes(del_mes.mes)
+        # Lo pospuesto en diciembre pasa a enero aunque el año planeado
+        # termine ahí.
+        siguiente = nombre_mes(mes_siguiente(del_mes.mes))
+        en_curso = vista.con_lo_registrado and del_mes.mes == actual
 
-    if decisiones:
-        st.caption("Las filas que dicen «decidiste tú» ya no siguen la sugerencia.")
-    if decisiones and st.button(
-        f"Volver {elegido_nombre} a lo sugerido", icon=":material/restart_alt:"
-    ):
-        servicios.pagos.olvidar_decisiones(del_mes.mes)
-        for resolucion in filas:
-            for prefijo in ("decision", "parte"):
-                st.session_state.pop(
-                    _clave_widget(prefijo, del_mes.mes, resolucion.obligacion.clave),
-                    None,
+        if del_mes.mes < actual:
+            st.info(
+                f"{elegido_nombre.capitalize()} ya pasó y lo ves como lo "
+                "planeaste, desde su día 1. Marca lo que sí pagaste. Para ver lo "
+                "que de verdad tienes, elige «Con lo registrado» en Ajustes del "
+                "plan.",
+                icon=":material/history:",
+            )
+
+        # Con qué se cuenta ese mes. En el de hoy lo dicen las cifras de
+        # arriba; en otro, se dice aquí, en una línea.
+        if not en_curso:
+            alcanza = del_mes.balance >= 0
+            st.caption(
+                f"Tienes {moneda_md(del_mes.disponible)} para pagar y vas a pagar "
+                f"{moneda_md(del_mes.a_pagar)}: "
+                + (
+                    f"te quedan {moneda_md(del_mes.balance)}."
+                    if alcanza
+                    else f"te faltan {moneda_md(-del_mes.balance)}."
                 )
-        st.rerun()
-
-    # ── Tu plan, en acciones ─────────────────────────────
-    rotulo("Tu plan, en acciones")
-    acciones = servicios.pagos.acciones_del_plan(plan, vista.desde)
-    with st.container(border=True):
-        st.caption(
-            "Lo que decidiste para armar este plan, mes por mes: los retiros que "
-            "simulaste, los gastos que planeaste, lo que elegiste pagar o posponer "
-            "y lo que no alcanzó y "
-            "quedó como deuda nueva. Es una simulación: nada de esto está "
-            "registrado."
-        )
-        if acciones.empty:
-            st.caption("Todavía no tomas ninguna acción: todo sigue la sugerencia.")
-        else:
-            st.dataframe(
-                acciones.assign(mes=acciones["mes"].map(nombre_mes)),
-                hide_index=True,
-                column_config={
-                    "mes": st.column_config.TextColumn("Mes"),
-                    "accion": st.column_config.TextColumn("Acción"),
-                    "concepto": st.column_config.TextColumn("Concepto", width="medium"),
-                    "monto": st.column_config.NumberColumn("Monto", format="$%.2f"),
-                    "detalle": st.column_config.TextColumn("Detalle", width="medium"),
-                },
+                + (
+                    f" Pospones {moneda_md(del_mes.pospuesto)} a {siguiente}."
+                    if del_mes.pospuesto
+                    else ""
+                )
+            )
+        elif del_mes.pospuesto:
+            st.caption(
+                f"Pospones {moneda_md(del_mes.pospuesto)} a {siguiente}"
+                + (
+                    f", y pasan {moneda_md(del_mes.falta)} que no alcanzaron."
+                    if del_mes.falta
+                    else "."
+                )
             )
 
-    # ── 2. Cómo termina el año ───────────────────────────
-    rotulo(f"Con este plan, así terminas {final}")
-    tarjetas = st.columns(5)
-    with tarjetas[0], st.container(border=True):
+        _lista_del_mes(del_mes, siguiente, hoy, en_curso)
+
+        en_rojo = flujo[flujo["saldo"] < 0] if not flujo.empty else flujo
+        if not en_rojo.empty:
+            dia = en_rojo.iloc[0]
+            st.warning(
+                f"El {dia['fecha']:%d/%m} tu saldo quedaría en "
+                f"{moneda_md(float(dia['saldo']), decimales=2)}: ese día sale más "
+                "de lo que ha entrado. Pospón algo o muévelo después de tu nómina.",
+                icon=":material/trending_down:",
+            )
+
+        decisiones = servicios.pagos.decisiones(del_mes.mes)
+        if decisiones and st.button(
+            f"Volver {elegido_nombre} a lo sugerido",
+            icon=":material/restart_alt:",
+            help="Olvida lo que decidiste y lo que marcaste este mes.",
+        ):
+            servicios.pagos.olvidar_decisiones(del_mes.mes)
+            for resolucion in del_mes.resoluciones:
+                for prefijo in ("decision", "parte", "hecho"):
+                    st.session_state.pop(
+                        _clave_widget(
+                            prefijo, del_mes.mes, resolucion.obligacion.clave
+                        ),
+                        None,
+                    )
+            st.rerun()
+
+        # ── Ajustar el plan ──────────────────────────────
+        rotulo(f"Ajustar el plan de {elegido_nombre}")
+        _retiro_simulado(del_mes.mes, hoy, vista.desde, plan[-1].mes)
+        _gastos_planeados(del_mes.mes)
+        with st.expander(
+            "Lo que la simulación supone: ingresos y aportaciones",
+            icon=":material/science:",
+        ):
+            _simulados()
+
+    with pestana_anio:
+        _proyeccion(plan, vista, flujo, final)
+
+
+def _proyeccion(
+    plan: list[MesDelPlan], vista: VistaDelPlan, flujo: pd.DataFrame, final: str
+) -> None:
+    """Cómo termina el año con este plan: el cierre, el saldo día a día y cada mes."""
+    servicios = obtener_servicios()
+    cierre = servicios.pagos.cierre_del_plan(plan)
+
+    with st.container(horizontal=True):
         st.metric(
             f"Terminas {final} con",
             moneda(cierre["neto"]),
             delta="en positivo" if cierre["neto"] >= 0 else "en negativo",
             delta_color="normal" if cierre["neto"] >= 0 else "inverse",
             delta_arrow="off",
-            height=ALTO_CIFRA,
+            border=True,
             help="Efectivo al cierre menos lo que seguirías debiendo.",
         )
-    with tarjetas[1], st.container(border=True):
         st.metric(
             "Efectivo al cierre",
             moneda(cierre["efectivo"]),
-            delta=f"al {flujo['fecha'].max():%d/%m}" if not flujo.empty else "—",
+            delta=f"al {flujo['fecha'].max():%d/%m/%Y}" if not flujo.empty else "—",
             delta_color="off",
             delta_arrow="off",
-            height=ALTO_CIFRA,
+            border=True,
         )
-    with tarjetas[2], st.container(border=True):
         st.metric(
             "Seguirías debiendo",
             moneda(cierre["deudas"]),
             delta="lo pospuesto y lo que no alcanzó",
             delta_color="off",
             delta_arrow="off",
-            height=ALTO_CIFRA,
+            border=True,
         )
-    with tarjetas[3], st.container(border=True):
         st.metric(
             "Intereses por posponer",
             moneda(cierre["intereses"]),
             delta="en todo el plan",
             delta_color="off",
             delta_arrow="off",
-            height=ALTO_CIFRA,
+            border=True,
         )
-    with tarjetas[4], st.container(border=True):
         st.metric(
             "Queda en el fondo",
             moneda(servicios.pagos.fondo_restante(hasta=plan[-1].mes, hoy=vista.desde)),
             delta="tras la liquidación de diciembre",
             delta_color="off",
             delta_arrow="off",
-            height=ALTO_CIFRA,
+            border=True,
             help=(
                 "Lo que tiene hoy el fondo, más las aportaciones simuladas, menos "
                 "lo que simulaste retirar."
             ),
         )
 
-    en_rojo = flujo[flujo["saldo"] < 0] if not flujo.empty else flujo
-    if not en_rojo.empty:
-        dia = en_rojo.iloc[0]
-        st.warning(
-            f"El {dia['fecha']:%d/%m} tu saldo quedaría en "
-            f"{moneda(float(dia['saldo']), decimales=2)}: ese día sale más de lo "
-            "que ha entrado. Pospón algo o muévelo después de tu nómina.",
-            icon=":material/trending_down:",
+    rotulo("Tu saldo, día por día")
+    if flujo.empty:
+        st.caption("Sin movimientos proyectados.")
+    else:
+        st.altair_chart(grafico_saldo_proyectado(flujo))
+        tabla_equivalente(
+            flujo.rename(
+                columns={
+                    "fecha": "Fecha",
+                    "concepto": "Concepto",
+                    "origen": "De dónde",
+                    "entra": "Entra",
+                    "sale": "Sale",
+                    "saldo": "Saldo",
+                }
+            ),
+            etiqueta="Ver el calendario completo: qué día entra y sale cuánto",
         )
 
-    with st.container(border=True):
-        st.subheader("Tu saldo, día por día")
-        st.caption(
-            "Sube el día que entra tu nómina y baja el día que pagas. Pasa el "
-            "cursor para ver qué se mueve cada día."
-        )
-        if flujo.empty:
-            st.caption("Sin movimientos proyectados.")
-        else:
-            st.altair_chart(grafico_saldo_proyectado(flujo))
-            tabla_equivalente(
-                flujo.rename(
-                    columns={
-                        "fecha": "Fecha",
-                        "concepto": "Concepto",
-                        "origen": "De dónde",
-                        "entra": "Entra",
-                        "sale": "Sale",
-                        "saldo": "Saldo",
-                    }
-                ),
-                etiqueta="Ver el calendario completo: qué día entra y sale cuánto",
-            )
-
+    rotulo(f"Mes por mes hasta {final}")
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "mes": nombre_mes(m.mes),
+                    "empiezas": m.efectivo_inicial,
+                    "entra": m.ingresos,
+                    "tienes": m.disponible,
+                    "a_pagar": m.a_pagar,
+                    "balance": m.balance,
+                    "pospones": m.pospuesto,
+                    "intereses": m.intereses,
+                }
+                for m in plan
+            ]
+        ),
+        hide_index=True,
+        column_config={
+            "mes": st.column_config.TextColumn("Mes", pinned=True),
+            "empiezas": st.column_config.NumberColumn("Empiezas con", format="$%.0f"),
+            "entra": st.column_config.NumberColumn("Entra", format="$%.0f"),
+            "tienes": st.column_config.NumberColumn(
+                "Tienes para pagar", format="$%.0f"
+            ),
+            "a_pagar": st.column_config.NumberColumn(
+                "Vas a pagar",
+                format="$%.0f",
+                help="Lo que decidiste y lo que no se pospone, alcance o no.",
+            ),
+            "balance": st.column_config.NumberColumn(
+                "Te queda / falta",
+                format="$%.0f",
+                help="Tienes menos lo que vas a pagar. Negativo: lo que falta.",
+            ),
+            "pospones": st.column_config.NumberColumn("Pospones", format="$%.0f"),
+            "intereses": st.column_config.NumberColumn("Intereses", format="$%.0f"),
+        },
+    )
     st.caption(
         "El plan sólo cuenta lo que tienes registrado o configurado: tus "
         "ingresos fijos, tus gastos fijos, las parcialidades, lo que debes y los "
         "gastos que planees en cada mes. No supone cuánto más vas a gastar. La "
         "tasa de cada tarjeta y hasta cuándo se puede posponer cada deuda se "
-        "ponen en **Patrimonio → Por pagar**; si un gasto fijo se puede "
-        "posponer, en **Gastos fijos**; lo que entra cada mes, en la pestaña "
-        "**Ingresos fijos**."
+        "ponen en **Saldos y deudas → Por pagar**; los gastos e ingresos fijos, "
+        "en **Fijos y deudas**."
     )
-
-    # ── 3. Mes por mes, debajo de la gráfica ─────────────
-    rotulo(f"Mes por mes hasta {final}")
-    with st.container(border=True):
-        st.caption(
-            "Cada mes: lo que tienes, lo que vas a pagar y lo que te queda o te "
-            "falta. Lo que pospones o no alcanza llega al mes siguiente, con sus "
-            "intereses, como algo que toca pagar. Abre un mes para ver el detalle."
-        )
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "mes": nombre_mes(m.mes),
-                        "empiezas": m.efectivo_inicial,
-                        "entra": m.ingresos,
-                        "tienes": m.disponible,
-                        "a_pagar": m.a_pagar,
-                        "balance": m.balance,
-                        "pospones": m.pospuesto,
-                        "intereses": m.intereses,
-                    }
-                    for m in plan
-                ]
-            ),
-            hide_index=True,
-            column_config={
-                "mes": st.column_config.TextColumn("Mes", pinned=True),
-                "empiezas": st.column_config.NumberColumn(
-                    "Empiezas con", format="$%.0f"
-                ),
-                "entra": st.column_config.NumberColumn("Entra", format="$%.0f"),
-                "tienes": st.column_config.NumberColumn(
-                    "Tienes para pagar", format="$%.0f"
-                ),
-                "a_pagar": st.column_config.NumberColumn(
-                    "Vas a pagar",
-                    format="$%.0f",
-                    help="Lo que decidiste y lo que no se pospone, alcance o no.",
-                ),
-                "balance": st.column_config.NumberColumn(
-                    "Te queda / falta",
-                    format="$%.0f",
-                    help="Tienes menos lo que vas a pagar. Negativo: lo que falta.",
-                ),
-                "pospones": st.column_config.NumberColumn("Pospones", format="$%.0f"),
-                "intereses": st.column_config.NumberColumn("Intereses", format="$%.0f"),
-            },
-        )
-        for mes_plan in plan:
-            with st.expander(f"Qué pagas en {nombre_mes(mes_plan.mes)}"):
-                _tabla_resoluciones(mes_plan.resoluciones)

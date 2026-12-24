@@ -77,6 +77,20 @@ class PlanRepository:
                 "DELETE FROM plan_pagos WHERE mes = ? AND clave = ?", (_mes(mes), clave)
             )
 
+    def quitar_pagado(self, clave: str) -> None:
+        """
+        Quita la marca de pagado de un concepto, en el mes que la tenga.
+
+        Un cargo marcado como pagado vale en todos los meses (ver
+        `claves_pagadas`), así que desmarcarlo sólo en el mes que se ve lo
+        dejaría marcado por el otro.
+        """
+        with connect(self._db_path) as conexion:
+            conexion.execute(
+                "DELETE FROM plan_pagos WHERE clave = ? AND decision = 'pagado'",
+                (clave,),
+            )
+
     def quitar_ajustes(self, mes: date) -> None:
         """Olvida todo lo decidido a mano en el mes."""
         with connect(self._db_path) as conexion:

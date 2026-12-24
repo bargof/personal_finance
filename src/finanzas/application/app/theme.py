@@ -1,22 +1,28 @@
 from __future__ import annotations
 
+import html
+import json
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
 
 import streamlit as st
 import streamlit.components.v1 as components
 
 # ═══════════════════════════════════════════════════════════
-# Tema de la aplicación
+# Tema de la aplicación: «Editor»
 #
-# El color de la interfaz vive en `.streamlit/config.toml`.
-# Aquí está lo que Streamlit no puede resolver solo: los
-# colores que el código pasa explícitamente a los gráficos
-# —que no heredan el tema— y los pocos ajustes de estilo que
-# no son opciones de configuración.
+# El modo oscuro de un editor de código: grises neutros, una
+# barra de actividad de iconos a la izquierda que se abre al
+# pasar el cursor, pestañas arriba del contenido y una barra de
+# estado al pie. Un solo color de acento —el azul— para lo que
+# se puede tocar y para dónde estás; los demás colores son de
+# estado y sólo aparecen cuando dicen algo.
 #
-# Las dos paletas se mantienen en paralelo porque el tema se
-# puede alternar desde el menú: leer la activa en cada rerun
-# sale más barato que fijar colores que sólo sirven en uno.
+# El color de la interfaz vive en `.streamlit/config.toml`; aquí
+# está lo que Streamlit no resuelve solo: los colores que el
+# código pasa a los gráficos —que no heredan el tema— y la
+# estructura de la barra, las pestañas y los paneles.
 # ═══════════════════════════════════════════════════════════
 
 
@@ -24,13 +30,9 @@ import streamlit.components.v1 as components
 class Paleta:
     """Colores que el código necesita nombrar, por tema."""
 
-    #: Acento: lo accionable y el foco. Es el único color de relleno
-    #: fuerte en pantalla, así que cuando aparece significa algo.
+    #: Acento: lo accionable y dónde estás. `acento_luz` es su versión
+    #: para texto y enlaces, que necesita más luz que un relleno.
     acento: str
-
-    #: Luz que emite el acento. En un neón el tubo es de color profundo
-    #: y lo brillante es el resplandor, así que el halo va más encendido
-    #: que el relleno en vez de ser el mismo color con opacidad.
     acento_luz: str
 
     #: Series categóricas, en orden fijo: el color sigue a la serie,
@@ -51,300 +53,659 @@ class Paleta:
     neutro: str
     ajuste: str
 
+    #: El editor (fondo), los paneles laterales, el texto y las líneas.
+    papel: str
+    hoja: str
+    tinta: str
+    regla: str
+
 
 OSCURA = Paleta(
-    acento="#8ad4bf",
-    acento_luz="#a8f0da",
-    serie_1="#8ad4bf",
-    serie_2="#f0883e",
-    serie_3="#7aa2f7",
-    eje="#39424f",
-    reticula="#1e242c",
-    texto_tenue="#8b949e",
-    exito="#3fb950",
-    atencion="#e3b341",
+    acento="#0078d4",
+    acento_luz="#4daafc",
+    serie_1="#3794ff",
+    serie_2="#d18616",
+    serie_3="#4ec9b0",
+    eje="#3c3c3c",
+    reticula="#2b2b2b",
+    texto_tenue="#9d9d9d",
+    exito="#89d185",
+    atencion="#cca700",
     error="#f85149",
-    neutro="#8b949e",
-    ajuste="#f0883e",
+    neutro="#858585",
+    ajuste="#3794ff",
+    papel="#1f1f1f",
+    hoja="#181818",
+    tinta="#d4d4d4",
+    regla="#2b2b2b",
 )
 
 CLARA = Paleta(
-    acento="#1f8a6b",
-    acento_luz="#2fb08a",
-    serie_1="#1f8a6b",
-    serie_2="#eb6834",
-    serie_3="#1baf7a",
-    eje="#c9c6be",
-    reticula="#ebe9e3",
-    texto_tenue="#6b6862",
-    exito="#0ca30c",
-    atencion="#c88f10",
-    error="#d03b3b",
-    neutro="#898781",
-    ajuste="#ec835a",
+    acento="#005fb8",
+    acento_luz="#005fb8",
+    serie_1="#005fb8",
+    serie_2="#b5650a",
+    serie_3="#0f7b6c",
+    eje="#d4d4d4",
+    reticula="#ececec",
+    texto_tenue="#6e6e6e",
+    exito="#388a34",
+    atencion="#b58900",
+    error="#cd3131",
+    neutro="#8a8a8a",
+    ajuste="#005fb8",
+    papel="#ffffff",
+    hoja="#f8f8f8",
+    tinta="#3b3b3b",
+    regla="#e5e5e5",
 )
 
 
 def paleta() -> Paleta:
     """
-    Devuelve la paleta del tema activo.
+    Devuelve la paleta del tema configurado.
 
-    Cae en la oscura si Streamlit todavía no reporta el tema, que es lo
-    que pasa en el primer render y en las pruebas sin navegador.
+    Sigue a `theme.base` de `config.toml` y no a `st.context.theme`, que
+    reporta la preferencia del sistema del navegador y no el tema que
+    Streamlit está pintando: en un equipo en modo claro diría «light»
+    sobre la app oscura. Sin configuración, la oscura.
     """
     try:
-        tipo = st.context.theme.type
+        base = st.get_option("theme.base")
     except Exception:
         return OSCURA
 
-    return CLARA if tipo == "light" else OSCURA
+    return CLARA if base == "light" else OSCURA
 
 
 # ═══════════════════════════════════════════════════════════
 # Estilos
 #
-# Cristal: paneles translúcidos que desenfocan manchas de luz
-# puestas en el fondo. Sin esas manchas no habría nada que
-# desenfocar y el cristal sería sólo un gris. El acento va en
-# el botón primario —iluminado desde dentro— y en los halos.
+# Los colores se sustituyen desde la paleta en vez de leerse de
+# variables CSS, para no depender de qué nombres publique
+# Streamlit por dentro, que cambian entre versiones. Los
+# marcadores son `@@NOMBRE@@`, y `@@NOMBRE_NN@@` con la opacidad
+# en dos cifras; no llaves, que chocarían con las del CSS.
 #
-# El color del acento se sustituye desde la paleta en vez de
-# leerse de una variable CSS, para no depender de qué nombres
-# publique Streamlit por dentro, que cambian entre versiones.
-# Los marcadores son `@@ACENTO_NN@@` y `@@ACENTO_LUZ_NN@@`, con
-# la opacidad en dos cifras, y no llaves porque `format`
-# chocaría con las llaves de las propias reglas CSS.
+# Ojo: nada de «<» dentro del <style>. El sanitizador de `st.html`
+# lo toma por marcado escondido y descarta la hoja entera, sin avisar.
+#
+# Las claves de los contenedores (`st-key-…`) las pone `main.py`:
+# `riel…` para cada entrada de la barra, `pestana…` para cada pestaña.
 # ═══════════════════════════════════════════════════════════
+
+#: Ancho de la barra de actividad cerrada —sólo iconos— y extendida.
+RIEL = "56px"
+RIEL_ABIERTO = "220px"
 
 _ESTILOS = """
 <style>
 /* ═══════════════════════════════════════════════════════════
-   Cristal
+   El editor
    ═══════════════════════════════════════════════════════════ */
 
-/* El cristal necesita algo detrás que difuminar: sobre un fondo plano un
-   panel translúcido es sólo un panel gris. Estas manchas de luz —del
-   acento y de un azul frío— son lo que los paneles desenfocan. Van
-   fijas para que no se muevan con el scroll. */
-.stApp, [data-testid="stAppViewContainer"] {
-    background:
-        radial-gradient(ellipse 60% 50% at 10% 5%,  @@ACENTO_LUZ_20@@, transparent 60%),
-        radial-gradient(ellipse 50% 45% at 90% 92%, @@ACENTO_LUZ_14@@, transparent 58%),
-        radial-gradient(ellipse 40% 40% at 72% 22%,
-                        rgba(122, 162, 247, 0.13), transparent 58%),
-        radial-gradient(ellipse 45% 35% at 28% 78%,
-                        rgba(255, 255, 255, 0.05), transparent 58%),
-        #0f1216 !important;
-    background-attachment: fixed;
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+    background: @@PAPEL@@ !important;
 }
-/* El bloque principal debe quedar transparente para que las manchas de
-   luz se vean a través de él; Streamlit a veces le pinta el fondo. */
-[data-testid="stAppViewContainer"] > section,
-.stMainBlockContainer, [data-testid="stMain"] {
-    background: transparent !important;
-}
-
-/* Un panel de cristal: fondo apenas lechoso, desenfoque de lo que hay
-   detrás, un borde fino que capta luz y una arista superior más clara,
-   que es lo que hace que el ojo lea «vidrio» y no «caja gris». La clase
-   `cristal` la pone el script a los contenedores con borde. */
-.cristal,
-[data-testid="stMetric"],
-[data-testid="stExpander"] > details {
-    background: rgba(255, 255, 255, 0.07) !important;
-    -webkit-backdrop-filter: blur(20px) saturate(160%);
-    backdrop-filter: blur(20px) saturate(160%);
-    border: 1px solid rgba(255, 255, 255, 0.13) !important;
-    border-radius: 0.7rem;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.10),
-        0 12px 40px rgba(0, 0, 0, 0.32);
-}
-
-/* Un panel dentro de otro no vuelve a sumar fondo: quedaría cada vez
-   más blanco hacia adentro. El interior sólo conserva el borde. */
-.cristal .cristal {
-    background: rgba(255, 255, 255, 0.025) !important;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-[data-testid="stSidebar"] > div:first-child {
-    background: rgba(9, 11, 14, 0.55);
-    -webkit-backdrop-filter: blur(24px) saturate(140%);
-    backdrop-filter: blur(24px) saturate(140%);
-    border-right: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-/* Los campos también son vidrio, un poco más hundido que los paneles. */
-[data-baseweb="input"], [data-baseweb="textarea"], [data-baseweb="select"] > div,
-.stNumberInput > div > div, .stDateInput > div > div, .stTimeInput > div > div {
-    background: rgba(255, 255, 255, 0.03) !important;
-    border-color: rgba(255, 255, 255, 0.10) !important;
-}
-[data-baseweb="input"]:focus-within, [data-baseweb="textarea"]:focus-within,
-[data-baseweb="select"] > div:focus-within {
-    border-color: @@ACENTO_55@@ !important;
-    box-shadow: 0 0 0 1px @@ACENTO_35@@, 0 0 18px @@ACENTO_LUZ_20@@;
-}
-
-/* ═══════════════════════════════════════════════════════════
-   Lienzo
-   ═══════════════════════════════════════════════════════════ */
-
 header[data-testid="stHeader"] {
     background: transparent;
-    height: 2.5rem;
+    height: 2.4rem;
 }
 .stMainBlockContainer {
-    padding-top: 2.5rem;
-    padding-bottom: 4rem;
-    max-width: 1400px;
+    padding: 1.6rem 2rem 4.5rem;
+    max-width: none;
 }
-.stMainBlockContainer h1 {
-    letter-spacing: -0.02em;
-    margin-bottom: 0.15rem;
+/* Lo que no se ve —el script del viewport y la barra de estado, que es
+   fija— sale del flujo: si no, cada uno deja el hueco de un renglón. */
+[data-testid="stElementContainer"]:has(> iframe.stIFrame),
+[data-testid="stElementContainer"]:has(.estado) {
+    position: absolute !important;
 }
-.stMainBlockContainer h2,
-.stMainBlockContainer h3 {
-    letter-spacing: -0.01em;
+/* Con pestañas, el contenido arranca pegado a ellas, como un editor. */
+.stMainBlockContainer:has(.st-key-pestanas) {
+    padding-top: 0;
 }
-.stMainBlockContainer h1 + div [data-testid="stCaptionContainer"] {
-    max-width: 62ch;
+::selection { background: @@ACENTO_45@@; }
+.stApp {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
 }
+* { scrollbar-width: thin; scrollbar-color: @@TINTA_22@@ transparent; }
 
 /* ═══════════════════════════════════════════════════════════
-   Tarjetas de métrica
+   Pestañas de página: los archivos abiertos
    ═══════════════════════════════════════════════════════════ */
 
-[data-testid="stMetric"] {
-    padding: 0.6rem 0.8rem;
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+.st-key-pestanas {
+    margin: 0 -2rem 0.6rem;
+    width: calc(100% + 4rem) !important;
+    max-width: none !important;
+    padding: 0;
+    background: @@HOJA@@;
+    border-bottom: 1px solid @@REGLA@@;
+    min-height: 35px;
+    overflow-x: auto;
+    flex-wrap: nowrap !important;
 }
-[data-testid="stMetric"]:hover {
-    border-color: @@ACENTO_45@@ !important;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.09),
-        0 0 22px @@ACENTO_LUZ_14@@;
+[class*="st-key-pestana_"] {
+    border-right: 1px solid @@REGLA@@;
+    flex: 0 0 auto;
 }
-[data-testid="stMetricLabel"] {
-    opacity: 0.72;
-    font-size: 0.7rem;
-    font-weight: 500;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
+[class*="st-key-pestana_"] a {
+    height: 35px;
+    padding: 0 14px 0 12px !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    gap: 6px;
+    white-space: nowrap;
 }
-[data-testid="stMetricValue"] {
-    letter-spacing: -0.03em;
-    line-height: 1.15;
+[class*="st-key-pestana_"] a p,
+[class*="st-key-pestana_"] a span {
+    font-size: 13px !important;
+    color: @@TINTA_60@@ !important;
 }
-[data-testid="stMetricDelta"] {
-    font-size: 0.72rem;
+[class*="st-key-pestana_"] a:hover p,
+[class*="st-key-pestana_"] a:hover span {
+    color: @@TINTA@@ !important;
+}
+[class*="st-key-pestana_activa"] {
+    background: @@PAPEL@@;
+    box-shadow: inset 0 1px 0 @@ACENTO@@;
+    margin-bottom: -1px;
+    border-bottom: 1px solid @@PAPEL@@;
+}
+[class*="st-key-pestana_activa"] a p,
+[class*="st-key-pestana_activa"] a span {
+    color: @@TINTA@@ !important;
+}
+[class*="st-key-pestana_activa"] a span[data-testid="stIconMaterial"] {
+    color: @@ACENTO_LUZ@@ !important;
 }
 
 /* ═══════════════════════════════════════════════════════════
-   Pestañas
+   Titulares
+   ═══════════════════════════════════════════════════════════ */
+
+.stMainBlockContainer h1 {
+    font-size: 1.65rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+.stMainBlockContainer [data-testid="stCaptionContainer"] {
+    max-width: 80ch;
+}
+
+/* La cabecera de cada página: la ruta en gris, el titular y una línea. */
+.libreta-cabecera {
+    padding-bottom: 0.2rem;
+    margin-bottom: 0.4rem;
+}
+.libreta-antetitulo {
+    font-size: 12px;
+    color: @@TINTA_55@@;
+    margin-bottom: 0.25rem;
+}
+.libreta-titulo {
+    font-size: 1.65rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    color: @@TINTA@@;
+}
+.libreta-bajada {
+    margin-top: 0.3rem;
+    font-size: 13px;
+    color: @@TINTA_60@@;
+    max-width: 80ch;
+}
+
+/* El rótulo de sección, como los encabezados de un panel lateral:
+   versalitas pequeñas en gris y una línea fina. */
+.libreta-rotulo {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 1.6rem 0 0.6rem;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: @@TINTA_60@@;
+}
+.libreta-rotulo::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: @@REGLA@@;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   Paneles
+   ═══════════════════════════════════════════════════════════ */
+
+/* Planos: canto fino y nada de sombra. La clase `hoja` la pone el
+   script a los contenedores con borde. */
+.hoja,
+[data-testid="stMetric"],
+[data-testid="stExpander"] > details {
+    background: transparent !important;
+    border: 1px solid @@REGLA@@ !important;
+    border-radius: 6px;
+    box-shadow: none;
+}
+.hoja .hoja { border-color: transparent !important; }
+[data-testid="stExpander"] summary:hover { background: @@TINTA_04@@; }
+
+[data-testid="stMetric"] {
+    padding: 0.75rem 0.9rem 0.7rem;
+    transition: border-color 100ms ease;
+}
+[data-testid="stMetric"]:hover { border-color: @@TINTA_22@@ !important; }
+.hoja [data-testid="stMetric"] {
+    border: none !important;
+    padding: 0.1rem 0.1rem 0.2rem;
+}
+[data-testid="stMetricLabel"] {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: @@TINTA_60@@;
+}
+[data-testid="stMetricValue"] {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+[data-testid="stMetricDelta"] { font-size: 12px; }
+
+/* ═══════════════════════════════════════════════════════════
+   Libro de cuentas: una lista como la del explorador
+   ═══════════════════════════════════════════════════════════ */
+
+.libro {
+    border: 1px solid @@REGLA@@;
+    border-radius: 6px;
+    padding: 0.4rem 0 0.5rem;
+}
+.libro-titulo {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: @@TINTA_60@@;
+    padding: 0.35rem 0.9rem 0.45rem;
+    border-bottom: 1px solid @@REGLA@@;
+    margin-bottom: 0.25rem;
+}
+.libro-fila {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 0.4rem 0.9rem;
+    font-size: 14px;
+}
+.libro-fila:hover { background: @@TINTA_06@@; }
+.libro-nombre { white-space: nowrap; color: @@TINTA@@; }
+.libro-pista {
+    font-size: 12px;
+    color: @@TINTA_45@@;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+}
+.libro-mov {
+    font-size: 12px;
+    color: @@TINTA_45@@;
+    white-space: nowrap;
+}
+.libro-monto {
+    font-weight: 600;
+    white-space: nowrap;
+    min-width: 6.5rem;
+    text-align: right;
+    color: @@TINTA@@;
+}
+.libro-fila.alerta .libro-monto,
+.libro-fila.alerta .libro-pista { color: @@ERROR@@; }
+.libro-total {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin: 0.3rem 0.9rem 0;
+    padding-top: 0.55rem;
+    border-top: 1px solid @@REGLA@@;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: @@TINTA_60@@;
+}
+.libro-total span:last-child {
+    font-size: 1.15rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: @@TINTA@@;
+}
+.libro-vacio {
+    padding: 0.6rem 0.9rem;
+    font-size: 13px;
+    color: @@TINTA_45@@;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   La lista del plan: casillas que se van tachando
+   ═══════════════════════════════════════════════════════════ */
+
+.st-key-plan_lista [data-testid="stVerticalBlock"] { gap: 0.15rem; }
+[class*="st-key-plan_pendiente_"],
+[class*="st-key-plan_hecho_"] {
+    padding: 0.35rem 0.4rem 0.25rem;
+    border-radius: 4px;
+    border-bottom: 1px solid @@REGLA@@;
+}
+[class*="st-key-plan_pendiente_"]:hover { background: @@TINTA_04@@; }
+[class*="st-key-plan_pendiente_"] [data-testid="stCheckbox"] p {
+    font-size: 14px;
+    color: @@TINTA@@;
+}
+[class*="st-key-plan_hecho_"] [data-testid="stCheckbox"] p,
+[class*="st-key-plan_hecho_"] .plan-monto {
+    color: @@TINTA_45@@;
+}
+[class*="st-key-plan_hecho_"] .plan-monto { text-decoration: line-through; }
+[class*="st-key-plan_"] [data-testid="stCaptionContainer"] {
+    margin: -0.35rem 0 0 1.75rem;
+    font-size: 12px;
+}
+/* Streamlit le resta 14px abajo a todo markdown: el monto se iría al fondo. */
+[class*="st-key-plan_"] [data-testid="stMarkdownContainer"]:has(> .plan-monto) {
+    margin-bottom: 0;
+}
+.plan-monto {
+    text-align: right;
+    font-weight: 600;
+    white-space: nowrap;
+    color: @@TINTA@@;
+}
+[class*="st-key-plan_"] [data-testid="stPopover"] button {
+    background: transparent;
+    border-color: transparent;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   Pestañas dentro de la página: las del panel inferior
    ═══════════════════════════════════════════════════════════ */
 
 .stTabs [data-baseweb="tab-list"] {
-    gap: 1.6rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    gap: 1.4rem;
+    border-bottom: 1px solid @@REGLA@@;
 }
 .stTabs [data-baseweb="tab"] {
     padding: 0.5rem 0;
-    font-weight: 500;
+    font-size: 13px;
+    color: @@TINTA_60@@;
+}
+.stTabs [data-baseweb="tab"]:hover,
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+    color: @@TINTA@@;
 }
 .stTabs [data-baseweb="tab-highlight"] {
-    height: 2px;
-    box-shadow: 0 0 10px @@ACENTO_LUZ_70@@;
+    height: 1px;
+    background: @@ACENTO_LUZ@@ !important;
 }
+.stTabs [data-baseweb="tab-border"] { display: none; }
 
 /* ═══════════════════════════════════════════════════════════
    Controles
    ═══════════════════════════════════════════════════════════ */
 
-/* El botón primario es cristal iluminado desde dentro: el acento con
-   algo de transparencia, texto oscuro encima, arista clara arriba y el
-   halo alrededor. Es el único relleno fuerte de la pantalla. */
 .stButton button[kind="primary"],
-.stFormSubmitButton button[kind="primary"] {
-    background: linear-gradient(135deg, @@ACENTO_92@@, @@ACENTO_78@@);
-    color: #0f1216;
-    font-weight: 650;
-    border: 1px solid @@ACENTO_LUZ_55@@;
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.35),
-        0 0 0 1px @@ACENTO_LUZ_20@@,
-        0 4px 22px @@ACENTO_LUZ_28@@;
-    transition: box-shadow 140ms ease, filter 140ms ease, transform 120ms ease;
+.stFormSubmitButton button[kind="primary"],
+.stDownloadButton button[kind="primary"] {
+    background: @@ACENTO@@;
+    border: 1px solid @@ACENTO@@;
+    color: #ffffff;
 }
 .stButton button[kind="primary"]:hover,
-.stFormSubmitButton button[kind="primary"]:hover {
-    filter: brightness(1.06);
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.4),
-        0 0 0 1px @@ACENTO_LUZ_45@@,
-        0 6px 30px @@ACENTO_LUZ_45@@;
+.stFormSubmitButton button[kind="primary"]:hover,
+.stDownloadButton button[kind="primary"]:hover {
+    background: @@ACENTO_88@@;
+    color: #ffffff;
 }
 .stButton button[kind="primary"] p,
-.stFormSubmitButton button[kind="primary"] p {
-    color: #0f1216;
-}
+.stFormSubmitButton button[kind="primary"] p,
+.stDownloadButton button[kind="primary"] p { color: #ffffff; }
 
-/* El secundario es cristal sin luz propia. */
 .stButton button[kind="secondary"],
-.stFormSubmitButton button[kind="secondary"] {
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
+.stFormSubmitButton button[kind="secondary"],
+.stDownloadButton button[kind="secondary"],
+[data-testid="stPopover"] button {
+    background: @@TINTA_08@@;
+    border: 1px solid @@TINTA_10@@;
 }
 .stButton button[kind="secondary"]:hover,
-.stFormSubmitButton button[kind="secondary"]:hover {
-    border-color: @@ACENTO_45@@;
-    background: rgba(255, 255, 255, 0.06);
-}
-.stButton button:active,
-.stFormSubmitButton button:active {
-    transform: translateY(1px);
+.stFormSubmitButton button[kind="secondary"]:hover,
+.stDownloadButton button[kind="secondary"]:hover,
+[data-testid="stPopover"] button:hover {
+    background: @@TINTA_14@@;
+    border-color: @@TINTA_14@@;
+    color: @@TINTA@@;
 }
 .stButton button:focus-visible,
 .stFormSubmitButton button:focus-visible {
-    box-shadow: 0 0 0 2px @@ACENTO_55@@, 0 0 16px @@ACENTO_LUZ_28@@;
-}
-.stExpander summary:hover {
-    color: @@ACENTO@@;
+    outline: 1px solid @@ACENTO@@;
+    outline-offset: 2px;
 }
 
-/* ═══════════════════════════════════════════════════════════
-   Barra lateral
-   ═══════════════════════════════════════════════════════════ */
-
-[data-testid="stSidebarNav"] a {
-    border-radius: 0.5rem;
-}
-[data-testid="stSidebarNav"] a[aria-current="page"] span {
-    font-weight: 600;
-}
-[data-testid="stSidebarNav"] a[aria-current="page"] {
-    background: @@ACENTO_12@@;
-    box-shadow: inset 2px 0 0 @@ACENTO@@;
+/* El foco, como en el editor: un canto azul y nada más. */
+[data-baseweb="input"]:focus-within, [data-baseweb="textarea"]:focus-within,
+[data-baseweb="select"] > div:focus-within,
+.react-aria-TextField > div:focus-within, .react-aria-ComboBox > div:focus-within {
+    border-color: @@ACENTO@@ !important;
+    box-shadow: none !important;
 }
 
-/* ═══════════════════════════════════════════════════════════
-   Tablas
-   ═══════════════════════════════════════════════════════════ */
-
-.stDataFrame thead th {
-    font-weight: 600;
-    letter-spacing: 0.01em;
-}
 [data-testid="stDataFrame"], [data-testid="stDataEditor"] {
-    border-radius: 0.7rem;
+    border-radius: 6px;
     overflow: hidden;
 }
+
+/* ═══════════════════════════════════════════════════════════
+   Barra de actividad
+   ═══════════════════════════════════════════════════════════ */
+
+section[data-testid="stSidebar"] {
+    background: @@HOJA@@ !important;
+}
+[data-testid="stSidebarContent"] {
+    padding: 0 !important;
+}
+[data-testid="stSidebarUserContent"] {
+    padding: 0.35rem 0 3rem !important;
+}
+[data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] {
+    gap: 0 !important;
+}
+[class*="st-key-riel"] a {
+    height: 52px;
+    padding: 0 0 0 14px !important;
+    margin: 0 !important;
+    gap: 18px;
+    border-radius: 0 !important;
+    background: transparent !important;
+    white-space: nowrap;
+}
+[class*="st-key-riel"] a span[data-testid="stIconMaterial"] {
+    font-size: 28px !important;
+    width: 28px;
+    color: @@TINTA_45@@ !important;
+    transition: color 80ms ease;
+}
+[class*="st-key-riel"] a p {
+    font-size: 13px !important;
+    color: @@TINTA_75@@ !important;
+}
+[class*="st-key-riel"] a:hover span[data-testid="stIconMaterial"],
+[class*="st-key-riel"] a:hover p {
+    color: @@TINTA@@ !important;
+}
+[class*="st-key-riel_activo"] a {
+    box-shadow: inset 2px 0 0 @@ACENTO@@;
+}
+[class*="st-key-riel_activo"] a span[data-testid="stIconMaterial"],
+[class*="st-key-riel_activo"] a p {
+    color: @@TINTA@@ !important;
+}
+[class*="st-key-riel_activo"] a p { font-weight: 600; }
+
+.marca {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 52px;
+    padding-left: 13px;
+    margin-bottom: 0.3rem;
+    white-space: nowrap;
+}
+.marca-sello {
+    flex: 0 0 30px;
+    height: 30px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    background: @@ACENTO@@;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 16px;
+}
+.marca-nombre {
+    font-size: 13px;
+    font-weight: 600;
+    color: @@TINTA@@;
+}
+
+/* El botón que extiende o recoge la barra, al pie. El icono es una
+   ligadura de la tipografía de iconos que ya carga Streamlit. */
+.riel-alternar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 44px;
+    padding-left: 9px;
+    cursor: pointer;
+    white-space: nowrap;
+    color: @@TINTA_45@@;
+    user-select: none;
+}
+.riel-alternar:hover { color: @@TINTA@@; }
+.riel-icono {
+    font-family: "Material Symbols Rounded";
+    font-size: 24px;
+    line-height: 1;
+    width: 24px;
+    font-feature-settings: "liga" 1;
+}
+.riel-texto { font-size: 13px; }
+.riel-icono.abrir { display: inline-block; }
+.riel-icono.cerrar { display: none; }
+html.riel-abierto .riel-icono.abrir { display: none; }
+html.riel-abierto .riel-icono.cerrar { display: inline-block; }
+
+/* En pantalla ancha la barra es de iconos y no cambia con el cursor:
+   el nombre lo da el navegador al posarse en cada icono. El botón del pie
+   la extiende —empujando el contenido, como el panel lateral del
+   editor— y la clase `riel-abierto` del documento recuerda cómo se dejó. */
+@media (min-width: 769px) {
+    section[data-testid="stSidebar"] {
+        width: @@RIEL@@ !important;
+        min-width: @@RIEL@@ !important;
+        max-width: @@RIEL@@ !important;
+        transform: none !important;
+        transition: width 140ms ease, min-width 140ms ease, max-width 140ms ease;
+    }
+    html.riel-abierto section[data-testid="stSidebar"] {
+        width: @@RIEL_ABIERTO@@ !important;
+        min-width: @@RIEL_ABIERTO@@ !important;
+        max-width: @@RIEL_ABIERTO@@ !important;
+    }
+    [data-testid="stSidebarContent"] {
+        overflow-x: hidden !important;
+        background: @@HOJA@@;
+    }
+    [data-testid="stSidebarUserContent"] { width: @@RIEL_ABIERTO@@; }
+    [class*="st-key-riel"] a p,
+    .marca-nombre,
+    .riel-texto {
+        opacity: 0;
+        transition: opacity 100ms ease;
+    }
+    html.riel-abierto [class*="st-key-riel"] a p,
+    html.riel-abierto .marca-nombre,
+    html.riel-abierto .riel-texto {
+        opacity: 1;
+    }
+    [data-testid="stSidebarHeader"],
+    [data-testid="stSidebarCollapseButton"],
+    [data-testid="stSidebarResizeHandle"] {
+        display: none !important;
+    }
+    /* Al pie, como en el editor: los ajustes y, debajo, el botón. */
+    [class*="st-key-riel"][class*="_abajo_"],
+    .riel-alternar {
+        position: fixed;
+        left: 0;
+        width: @@RIEL@@;
+        overflow: hidden;
+    }
+    html.riel-abierto [class*="st-key-riel"][class*="_abajo_"],
+    html.riel-abierto .riel-alternar {
+        width: @@RIEL_ABIERTO@@;
+    }
+    [class*="st-key-riel"][class*="_abajo_"] { bottom: 70px; }
+    .riel-alternar { bottom: 26px; }
+}
+@media (max-width: 768px) {
+    .riel-alternar { display: none; }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   Barra de estado
+   ═══════════════════════════════════════════════════════════ */
+
+.estado {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 22px;
+    z-index: 999995;
+    display: flex;
+    align-items: center;
+    gap: 0;
+    background: @@HOJA@@;
+    border-top: 1px solid @@REGLA@@;
+    font-size: 12px;
+    color: @@TINTA_75@@;
+    white-space: nowrap;
+}
+.estado-sello {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    background: @@ACENTO@@;
+    color: #ffffff;
+    font-weight: 600;
+}
+.estado-item { padding: 0 10px; }
+.estado-derecha { margin-left: auto; }
 
 /* ═══════════════════════════════════════════════════════════
    Botones en grupo
@@ -363,6 +724,9 @@ header[data-testid="stHeader"] {
    Teléfono
    ═══════════════════════════════════════════════════════════ */
 
+@media (max-width: 768px) {
+    .estado { display: none; }
+}
 @media (max-width: 640px) {
     input, select, textarea,
     .stTextInput input, .stNumberInput input, .stTextArea textarea,
@@ -376,20 +740,23 @@ header[data-testid="stHeader"] {
         padding-right: 0.9rem;
         padding-top: 1.2rem;
     }
-    .stMainBlockContainer h1 { font-size: 1.45rem; }
-    .stMainBlockContainer h2 { font-size: 1.15rem; }
-    .stMainBlockContainer h3 { font-size: 1rem; }
+    .st-key-pestanas {
+        margin: 0 -0.9rem 1.1rem;
+        width: calc(100% + 1.8rem) !important;
+        max-width: none !important;
+    }
+    .stMainBlockContainer:has(.st-key-pestanas) { padding-top: 2.6rem; }
+    .libreta-titulo, .stMainBlockContainer h1 { font-size: 1.45rem; }
     [data-testid="stHorizontalBlock"] > [data-testid="stMetric"],
     [data-testid="stHorizontalBlock"] > div:has(> [data-testid="stMetric"]) {
         flex: 1 1 calc(50% - 0.5rem);
         min-width: calc(50% - 0.5rem);
     }
     [data-testid="stMetricValue"] { font-size: 1.35rem; }
-    [data-testid="stMetricLabel"] { font-size: 0.7rem; }
+    .libro-pista { display: none; }
+    .libro-nombre { flex: 1; overflow: hidden; text-overflow: ellipsis; }
     .stButton > button, .stFormSubmitButton > button {
         min-height: 2.75rem;
-        padding-top: 0.55rem;
-        padding-bottom: 0.55rem;
     }
     .stButton > button[kind="primary"],
     .stFormSubmitButton > button[kind="primary"] {
@@ -402,15 +769,7 @@ header[data-testid="stHeader"] {
     }
     .stTabs [data-baseweb="tab"] { white-space: nowrap; }
     [data-testid="stSegmentedControl"] { overflow-x: auto; }
-    .cristal {
-        padding: 0.75rem !important;
-    }
-    /* El desenfoque es caro en el teléfono: menos radio, mismo efecto. */
-    .cristal, [data-testid="stMetric"], [data-testid="stExpander"] > details,
-    [data-testid="stSidebar"] > div:first-child {
-        -webkit-backdrop-filter: blur(12px) saturate(140%);
-        backdrop-filter: blur(12px) saturate(140%);
-    }
+    .hoja { padding: 0.75rem !important; }
 }
 </style>
 """
@@ -424,19 +783,19 @@ def _con_alfa(color: str, porcentaje: int) -> str:
     return f"rgba({r}, {g}, {b}, {porcentaje / 100:.2f})"
 
 
-#: Reescribe la etiqueta viewport, que Streamlit pone y no expone.
+#: Reescribe la etiqueta viewport, que Streamlit pone y no expone, y marca
+#: como hoja los contenedores con borde.
 #:
 #: `maximum-scale=1` es lo que quita el zoom con los dedos. Corre en un
 #: iframe del mismo origen, así que puede tocar el documento padre; se
 #: anota en `dataset` para no repetirlo en cada rerun.
 _VIEWPORT = """
 <script>
+var RIEL_JS = @@RIEL_JS@@;
 (function () {
     try {
         var doc = window.parent.document;
 
-        // Viewport sin zoom de dedos. Streamlit pone la etiqueta y no la
-        // expone, así que se reescribe una sola vez.
         if (!doc.documentElement.dataset.viewportFijo) {
             var meta = doc.querySelector('meta[name="viewport"]');
             if (!meta) {
@@ -452,24 +811,37 @@ _VIEWPORT = """
         // `st.container(border=True)` y el contenedor sin borde son el
         // mismo elemento en el HTML —un stVerticalBlock; el borde va en
         // ese mismo div—, así que sólo los distingue el estilo calculado.
-        // Se marcan como cristal los que tienen borde, y se vuelve a
-        // mirar en cada cambio porque Streamlit reconstruye el árbol.
+        // Se marcan como hoja los que tienen borde, y se vuelve a mirar en
+        // cada cambio porque Streamlit reconstruye el árbol.
         function marcar() {
             var nodos = doc.querySelectorAll(
-                '[data-testid="stVerticalBlock"]:not(.cristal)'
+                '[data-testid="stVerticalBlock"]:not(.hoja)'
             );
             for (var i = 0; i < nodos.length; i++) {
                 var estilo = doc.defaultView.getComputedStyle(nodos[i]);
                 if (parseFloat(estilo.borderTopWidth) > 0) {
-                    nodos[i].classList.add('cristal');
+                    nodos[i].classList.add('hoja');
                 }
             }
         }
         marcar();
-        if (!doc.documentElement.dataset.cristalObservado) {
+
+        // La barra: el estado extendido vive en una clase del documento,
+        // que Streamlit no toca al redibujar, y se recuerda en el
+        // navegador. El código va en un <script> del documento padre y no
+        // en este iframe, que Streamlit reemplaza al cambiar de página: un
+        // escuchador de un iframe ya cerrado deja de responder.
+        if (!doc.getElementById('riel-script')) {
+            var guion = doc.createElement('script');
+            guion.id = 'riel-script';
+            guion.textContent = RIEL_JS;
+            doc.head.appendChild(guion);
+        }
+
+        if (!doc.documentElement.dataset.hojaObservada) {
             new doc.defaultView.MutationObserver(marcar)
                 .observe(doc.body, { childList: true, subtree: true });
-            doc.documentElement.dataset.cristalObservado = '1';
+            doc.documentElement.dataset.hojaObservada = '1';
         }
     } catch (e) { /* fuera de un navegador no hay documento padre */ }
 })();
@@ -477,62 +849,224 @@ _VIEWPORT = """
 """
 
 
+#: Corre en el documento padre, una sola vez. Pone el estado de la barra
+#: al cargar, alterna con el botón del pie y le da a cada icono su
+#: `title`, que es el globo del propio navegador: Streamlit no deja
+#: ponerlo en `st.page_link`, y redibuja los enlaces, así que se vuelve a
+#: poner en cada cambio. Con la barra extendida sobra, y se quita.
+_RIEL_JS = """
+(function () {
+    var raiz = document.documentElement;
+    try {
+        if (localStorage.getItem('rielAbierto') === '1') {
+            raiz.classList.add('riel-abierto');
+        }
+    } catch (e) {}
+
+    function titular() {
+        var abierto = raiz.classList.contains('riel-abierto');
+        var enlaces = document.querySelectorAll('[class*="st-key-riel"] a');
+        for (var i = 0; i < enlaces.length; i++) {
+            // Sólo la etiqueta: el icono también es texto —su ligadura—.
+            var etiqueta = enlaces[i].querySelector('p');
+            var nombre = (etiqueta || enlaces[i]).textContent.trim();
+            if (abierto) {
+                enlaces[i].removeAttribute('title');
+            } else if (enlaces[i].getAttribute('title') !== nombre) {
+                enlaces[i].setAttribute('title', nombre);
+            }
+        }
+        var boton = document.querySelector('.riel-alternar');
+        if (boton) {
+            var texto = abierto ? 'Recoger el menú' : 'Extender el menú';
+            if (boton.getAttribute('title') !== texto) {
+                boton.setAttribute('title', texto);
+            }
+        }
+    }
+
+    document.addEventListener('click', function (evento) {
+        if (!evento.target.closest || !evento.target.closest('.riel-alternar')) {
+            return;
+        }
+        var abierto = raiz.classList.toggle('riel-abierto');
+        try { localStorage.setItem('rielAbierto', abierto ? '1' : '0'); } catch (e) {}
+        titular();
+    });
+
+    titular();
+    new MutationObserver(titular)
+        .observe(document.body, { childList: true, subtree: true });
+})();
+"""
+
+
+def _hoja_de_estilos(activa: Paleta) -> str:
+    """El CSS con los colores de la paleta activa ya puestos."""
+    hoja = (
+        _ESTILOS.replace("@@RIEL_ABIERTO@@", RIEL_ABIERTO)
+        .replace("@@RIEL@@", RIEL)
+        .replace("@@ACENTO_LUZ@@", activa.acento_luz)
+    )
+    nombres = {
+        "ACENTO": activa.acento,
+        "ERROR": activa.error,
+        "PAPEL": activa.papel,
+        "HOJA": activa.hoja,
+        "TINTA": activa.tinta,
+        "REGLA": activa.regla,
+    }
+    # Primero las variantes con opacidad, de la más alta a la más baja, para
+    # que «TINTA_12» no se confunda con «TINTA_1».
+    for nombre, color in nombres.items():
+        for porcentaje in range(99, 0, -1):
+            hoja = hoja.replace(
+                f"@@{nombre}_{porcentaje:02d}@@", _con_alfa(color, porcentaje)
+            )
+    for nombre, color in nombres.items():
+        hoja = hoja.replace(f"@@{nombre}@@", color)
+    return hoja
+
+
 def aplicar_estilos() -> None:
     """
     Inyecta los estilos de la aplicación.
 
-    Se llama una vez por rerun, antes de dibujar nada. El acento se
-    sustituye aquí para que el halo siga al tema activo.
+    Se llama una vez por rerun, antes de dibujar nada, con la paleta del
+    tema activo.
     """
-    activa = paleta()
-    hoja = _ESTILOS.replace("@@ACENTO@@", activa.acento)
-    # Dos familias de marcador: el acento —relleno, bordes, texto— y su
-    # luz —halos y manchas de fondo—, cada una con la opacidad que el CSS
-    # pida. Los marcadores llevan dos cifras para que «ACENTO_14» no se
-    # confunda con «ACENTO_1».
-    for porcentaje in range(100, 0, -1):
-        hoja = hoja.replace(
-            f"@@ACENTO_LUZ_{porcentaje:02d}@@",
-            _con_alfa(activa.acento_luz, porcentaje),
-        )
-        hoja = hoja.replace(
-            f"@@ACENTO_{porcentaje:02d}@@", _con_alfa(activa.acento, porcentaje)
-        )
-
-    st.html(hoja)
+    st.html(_hoja_de_estilos(paleta()))
 
     # `st.html` descarta los scripts; el viewport necesita uno, y el
     # componente sí lo ejecuta. Altura cero para que no deje hueco.
-    components.html(_VIEWPORT, height=0)
+    components.html(_VIEWPORT.replace("@@RIEL_JS@@", json.dumps(_RIEL_JS)), height=0)
+
+
+def encabezado(titulo: str, antetitulo: str = "", bajada: str = "") -> None:
+    """
+    La cabecera de una página: la ruta en gris, el titular y la bajada.
+
+    Sustituye a `st.title` más `st.caption` en las páginas de todos los
+    días: lo que se repite en cada visita se dice en una línea.
+    """
+    partes = ['<div class="libreta-cabecera">']
+    if antetitulo:
+        partes.append(
+            f'<div class="libreta-antetitulo">{html.escape(antetitulo)}</div>'
+        )
+    partes.append(f'<div class="libreta-titulo">{html.escape(titulo)}</div>')
+    if bajada:
+        partes.append(f'<div class="libreta-bajada">{html.escape(bajada)}</div>')
+    partes.append("</div>")
+    st.markdown("".join(partes), unsafe_allow_html=True)
 
 
 def rotulo(texto: str) -> None:
     """
-    Dibuja un rótulo de sección.
+    Dibuja un rótulo de sección: versalitas pequeñas y una línea fina.
 
     Separa bloques que sin él se leerían como una sola lista de tarjetas
-    iguales. Es jerarquía por tamaño y peso, no por color ni por regla.
+    iguales. Es jerarquía por tamaño y peso, no por color.
     """
-    st.html(
-        f'<div style="font-size:0.74rem;font-weight:600;letter-spacing:0.08em;'
-        f"text-transform:uppercase;opacity:0.55;margin:1.6rem 0 0.6rem;"
-        f'">{texto}</div>'
+    st.html(f'<div class="libreta-rotulo">{html.escape(texto)}</div>')
+
+
+@dataclass(frozen=True, slots=True)
+class Renglon:
+    """Un renglón del libro de cuentas."""
+
+    nombre: str
+    monto: str
+    pista: str = ""
+    movimiento: str = ""
+    alerta: bool = False
+
+
+def libro(titulo: str, renglones: Iterable[Renglon], total: str, nota: str = "") -> str:
+    """
+    Arma, como HTML, una columna del libro de cuentas.
+
+    Cada renglón lleva el nombre, una pista corta, lo que se movió y el
+    saldo alineado a la derecha; al pie, el total.
+    """
+    filas = []
+    for renglon in renglones:
+        clase = "libro-fila alerta" if renglon.alerta else "libro-fila"
+        filas.append(
+            f'<div class="{clase}">'
+            f'<span class="libro-nombre">{html.escape(renglon.nombre)}</span>'
+            f'<span class="libro-pista">{html.escape(renglon.pista)}</span>'
+            f'<span class="libro-mov">{html.escape(renglon.movimiento)}</span>'
+            f'<span class="libro-monto">{html.escape(renglon.monto)}</span>'
+            f"</div>"
+        )
+    if not filas:
+        filas.append(
+            f'<div class="libro-vacio">{html.escape(nota or "Nada aquí.")}</div>'
+        )
+
+    return (
+        f'<div class="libro">'
+        f'<div class="libro-titulo"><span>{html.escape(titulo)}</span>'
+        f"<span>Saldo</span></div>"
+        f"{''.join(filas)}"
+        f'<div class="libro-total"><span>Total</span>'
+        f"<span>{html.escape(total)}</span></div>"
+        f"</div>"
     )
 
 
-def firma_lateral(titulo: str, subtitulo: str) -> None:
+def alternar_riel() -> None:
     """
-    Encabezado de la barra lateral.
+    El botón del pie de la barra que la extiende o la recoge.
 
-    Da a la navegación un lugar del que colgar, que es lo que separa una
-    aplicación de un cuaderno con páginas.
+    Es HTML y no un `st.button` a propósito: alternar no necesita un
+    rerun, y así la barra se abre al instante y recuerda su estado aunque
+    se recargue la página. El clic lo atiende el script de `_RIEL_JS`.
+    Se llama dentro de `st.sidebar`.
     """
-    with st.sidebar:
-        st.html(
-            f'<div style="padding:0.35rem 0 1rem;">'
-            f'<div style="font-size:1.02rem;font-weight:650;letter-spacing:-0.01em;">'
-            f"{titulo}</div>"
-            f'<div style="font-size:0.78rem;opacity:0.55;margin-top:0.1rem;">'
-            f"{subtitulo}</div>"
-            f"</div>"
-        )
+    st.html(
+        '<div class="riel-alternar" role="button" tabindex="0">'
+        '<span class="riel-icono abrir">left_panel_open</span>'
+        '<span class="riel-icono cerrar">left_panel_close</span>'
+        '<span class="riel-texto">Recoger</span></div>'
+    )
+
+
+def marca_lateral(titulo: str) -> None:
+    """
+    El sello de la app, arriba de la barra de actividad.
+
+    Cerrada, la barra muestra sólo la inicial; al abrirse, el nombre.
+    Se llama dentro de `st.sidebar`.
+    """
+    st.html(
+        f'<div class="marca"><span class="marca-sello">'
+        f"{html.escape(titulo[:1].upper())}</span>"
+        f'<span class="marca-nombre">{html.escape(titulo)}</span></div>'
+    )
+
+
+MESES_CORTOS = (
+    "ene", "feb", "mar", "abr", "may", "jun",
+    "jul", "ago", "sep", "oct", "nov", "dic",
+)  # fmt: skip
+
+
+def barra_de_estado(seccion: str, pagina: str, hoy: date | None = None) -> None:
+    """
+    La barra de estado al pie: dónde estás y qué día es.
+
+    Como la del editor: la ruta a la izquierda —sección y página— y la
+    fecha a la derecha, siempre a la vista sin ocupar el contenido.
+    """
+    hoy = hoy or date.today()
+    ruta = seccion if seccion == pagina else f"{seccion} › {pagina}"
+    st.html(
+        f'<div class="estado">'
+        f'<span class="estado-sello">Finanzas</span>'
+        f'<span class="estado-item">{html.escape(ruta)}</span>'
+        f'<span class="estado-item estado-derecha">'
+        f"{hoy.day} {MESES_CORTOS[hoy.month - 1]} {hoy.year}</span>"
+        f"</div>"
+    )

@@ -87,13 +87,45 @@ def _metricas(prueba: AppTest) -> dict[str, str]:
     return {metrica.label: metrica.value for metrica in prueba.metric}
 
 
-def test_el_visor_lista_todas_las_cuentas(base_ui):
-    """Cada cuenta del catálogo tiene su tarjeta, con o sin movimientos."""
+def _libro(prueba: AppTest, titulo: str) -> str:
+    """El HTML de una columna del libro de cuentas: «Tienes» o «Debes»."""
+    return next(
+        m.value
+        for m in prueba.markdown
+        if 'class="libro"' in m.value and f"<span>{titulo}</span>" in m.value
+    )
+
+
+def _renglon(libro_html: str, cuenta: str) -> str:
+    """El monto del renglón de una cuenta en el libro."""
+    inicio = libro_html.index(f'<span class="libro-nombre">{cuenta}</span>')
+    monto = libro_html.index('<span class="libro-monto">', inicio)
+    return libro_html[monto:].split(">", 1)[1].split("<", 1)[0]
+
+
+def _total(libro_html: str) -> str:
+    return libro_html.rsplit("<span>", 1)[1].split("<", 1)[0]
+
+
+def test_el_visor_lista_las_cuentas_con_algo(base_ui):
+    """
+    Las cuentas con saldo o movimiento tienen su renglón; las vacías, no.
+
+    Con una docena de tarjetas en pantalla no se leía ninguna: lo que está
+    en cero y no se movió sólo ocupaba sitio.
+    """
+    catalogos = CatalogosRepository(base_ui)
+    cuentas = catalogos.mapa_nombre_id("cuentas")
+    PatrimonioService().verificar_saldo(
+        cuentas["Cuenta principal"], date.today() - timedelta(days=1), 1_200.0
+    )
+
     prueba = _dashboard()
     metricas = _metricas(prueba)
+    tienes = _libro(prueba, "Tienes")
 
-    nombres = set(CatalogosService().cuentas()["nombre"])
-    assert nombres <= set(metricas)
+    assert _renglon(tienes, "Cuenta principal") == "$1,200"
+    assert "Inversiones" not in tienes
     assert {
         "Ingreso del mes",
         "Disponible hoy",
@@ -111,9 +143,10 @@ def test_una_deuda_se_ve_en_positivo_y_baja_con_el_abono(con_deuda):
     """
     prueba = _dashboard()
     metricas = _metricas(prueba)
+    debes = _libro(prueba, "Debes")
 
-    assert metricas["Colegiatura"] == "$25,000"
-    assert metricas["Deuda total"] == "$25,000"
+    assert _renglon(debes, "Colegiatura") == "$25,000"
+    assert _total(debes) == "$25,000"
     assert metricas["Gastos"] == "$0"
 
 
@@ -129,7 +162,7 @@ def test_el_visor_esta_aunque_el_periodo_no_tenga_movimientos(con_deuda):
     prueba.run()
 
     assert not prueba.exception, [str(e) for e in prueba.exception]
-    assert "Colegiatura" in _metricas(prueba)
+    assert "Colegiatura" in _libro(prueba, "Debes")
 
 
 def test_el_dashboard_y_pagos_del_mes_dicen_lo_mismo(con_deuda):

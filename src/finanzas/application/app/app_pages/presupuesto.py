@@ -10,6 +10,7 @@ from finanzas.application.app.components import (
     invalidar_datos,
     moneda,
     obtener_servicios,
+    periodo_elegido,
     reportar_error,
     selector_periodo,
     version_datos,
@@ -23,7 +24,7 @@ from finanzas.application.app.components import (
 # ═══════════════════════════════════════════════════════════
 
 servicios = obtener_servicios()
-elegido = selector_periodo()
+elegido = periodo_elegido()
 reglas = servicios.catalogos.reglas()
 
 # El presupuesto es mensual por naturaleza. En el histórico se edita el
@@ -33,6 +34,7 @@ historico = es_historico(elegido)
 periodo = periodo_de(date.today()) if historico else elegido
 
 st.title("Presupuesto")
+selector_periodo()
 if historico:
     st.caption(
         f"Presupuesto de {etiqueta_periodo(periodo)} frente al gasto mensual "

@@ -1,138 +1,93 @@
+[client]
+# Sin el botón «Deploy»: esta app no se publica, se sirve en casa.
+toolbarMode = "minimal"
+
 [server]
 # Recarga en caliente al guardar. El repo de referencia lo desactiva por
 # torch; aquí no hay nada que lo justifique y el ciclo de trabajo mejora.
 fileWatcherType = "auto"
 
 # ═══════════════════════════════════════════════════════════
-# Tema
+# Tema: «Editor»
 #
-# Arranca en oscuro. Lo que va en [theme] es lo que no depende
-# de la luz —tipografía, radios, densidad— y lo heredan tanto
-# [theme.dark] como [theme.light], que sólo aportan color.
+# El modo oscuro de un editor de código: grises neutros, paneles
+# un tono más oscuros que el editor, líneas finas en lugar de
+# sombras y un solo acento azul. La estructura —barra de
+# actividad, pestañas, barra de estado— la pone theme.py.
 #
-# La forma hace el trabajo que aquí no hace el color: esquinas
-# suaves, un borde de bajo contraste y aire entre bloques. El
-# acento se reserva para lo accionable, así que cuando aparece
-# significa algo.
+# Los colores van directo en [theme], sin [theme.light] ni
+# [theme.dark]: con esas secciones Streamlit sigue la preferencia
+# del sistema y en un equipo en modo claro nunca se ve el oscuro.
 # ═══════════════════════════════════════════════════════════
 
 [theme]
 base = "dark"
 
-# Inter si hay red; si no, la del sistema, que en macOS es SF Pro.
-# El fallback importa: la app tiene que verse bien sin conexión.
-font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif"
-headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif"
-codeFont = "ui-monospace, SFMono-Regular, Menlo, monospace"
+# La letra del sistema, como el editor: San Francisco en Mac, Segoe en
+# Windows. No depende de la red.
+font = "-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica Neue, Arial, sans-serif"
+headingFont = "-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica Neue, Arial, sans-serif"
+codeFont = "SF Mono, Menlo, Consolas, ui-monospace, monospace"
 
-# 15px en vez de 16 y títulos bastante más chicos que los de Streamlit:
-# la pantalla es un tablero, no una portada. Cabe más sin apretar.
-#
-# Las tablas se agrandan aparte, en `theme.py`: subir esto las agranda,
-# pero agranda también el número de cada métrica, que entonces ya no
-# cabe en su tarjeta.
-baseFontSize = 15
-headingFontSizes = ["1.85rem", "1.35rem", "1.1rem", "0.95rem", "0.85rem", "0.8rem"]
-headingFontWeights = [650, 600, 600, 600, 600, 600]
+baseFontSize = 14
+headingFontSizes = ["1.65rem", "1.25rem", "1.05rem", "0.95rem", "0.88rem", "0.8rem"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
 
-baseRadius = "0.7rem"
-buttonRadius = "0.5rem"
+baseRadius = "0.25rem"
+buttonRadius = "0.15rem"
 showWidgetBorder = true
-showSidebarBorder = false
+showSidebarBorder = true
 linkUnderline = false
 
-# El número de la tarjeta: 1.25rem en vez de 1.75. Con una docena de
-# cuentas en pantalla, el tamaño de titular obligaba a tarjetas anchas y
-# cortaba los importes largos; así caben enteros y en menos sitio.
-metricValueFontSize = "1.25rem"
+metricValueFontSize = "1.6rem"
 metricValueFontWeight = 600
 
-# ── Oscuro ───────────────────────────────────────────────
-#
-# Carbón neutro, no negro puro: el negro absoluto contra texto
-# claro vibra y cansa. Las superficies suben un escalón de luz
-# en vez de marcarse con línea.
+backgroundColor = "#1f1f1f"
+secondaryBackgroundColor = "#2a2a2a"
+textColor = "#cccccc"
+borderColor = "#3c3c3c"
+primaryColor = "#0078d4"
+linkColor = "#4daafc"
 
-[theme.dark]
-backgroundColor = "#0f1216"
-secondaryBackgroundColor = "#171c23"
-textColor = "#eef1f4"
-borderColor = "#242b35"
-# Verde grisáceo metálico, con un halo más encendido en `theme.py`. La
-# saturación va contenida a propósito (46%): más arriba se vuelve menta y
-# deja de leerse como metal. Sobre carbón contrasta de sobra, así que el
-# mismo tono sirve de relleno con texto oscuro y de texto sobre el fondo.
-primaryColor = "#8ad4bf"
-linkColor = "#a8f0da"
+codeBackgroundColor = "#181818"
+codeTextColor = "#d4d4d4"
+dataframeHeaderBackgroundColor = "#181818"
+dataframeBorderColor = "#2b2b2b"
 
-codeBackgroundColor = "#12161c"
-codeTextColor = "#c8d3e0"
-dataframeHeaderBackgroundColor = "#171c23"
-dataframeBorderColor = "#242b35"
-
-# Series de los gráficos, en el orden en que se asignan.
+# Series en orden fijo: azul, naranja, verde agua, morado, amarillo, rojo.
 chartCategoricalColors = [
-    "#8ad4bf",
-    "#f0883e",
-    "#7aa2f7",
-    "#b892f6",
-    "#e3b341",
-    "#f87171",
+    "#3794ff",
+    "#d18616",
+    "#4ec9b0",
+    "#c586c0",
+    "#dcdcaa",
+    "#f48771",
 ]
 
-# Colores de estado de los mensajes, subidos de luz para que
-# contrasten contra el carbón.
-greenColor = "#3fb950"
-greenBackgroundColor = "#15251a"
-greenTextColor = "#7ee094"
+greenColor = "#89d185"
+greenBackgroundColor = "#1e2b1e"
+greenTextColor = "#89d185"
 redColor = "#f85149"
-redBackgroundColor = "#2a1618"
-redTextColor = "#ff9d96"
-yellowColor = "#e3b341"
-yellowBackgroundColor = "#26200f"
-yellowTextColor = "#f0cd72"
-blueColor = "#7aa2f7"
-blueBackgroundColor = "#141d2c"
-blueTextColor = "#9cc5ff"
-grayColor = "#8b949e"
-grayBackgroundColor = "#1a1f26"
-grayTextColor = "#aab3bf"
+redBackgroundColor = "#2d1b1b"
+redTextColor = "#f48771"
+yellowColor = "#cca700"
+yellowBackgroundColor = "#2b2715"
+yellowTextColor = "#e2c08d"
+blueColor = "#3794ff"
+blueBackgroundColor = "#172536"
+blueTextColor = "#4daafc"
+violetColor = "#c586c0"
+violetBackgroundColor = "#2a1f2a"
+violetTextColor = "#d7a6d3"
+orangeColor = "#d18616"
+orangeBackgroundColor = "#2b2116"
+orangeTextColor = "#e2a85a"
+grayColor = "#858585"
+grayBackgroundColor = "#2a2a2a"
+grayTextColor = "#a0a0a0"
 
-[theme.dark.sidebar]
-# Un escalón más oscura que el contenido: separa sin necesitar línea.
-backgroundColor = "#0b0e12"
-secondaryBackgroundColor = "#151a21"
-borderColor = "#1e242c"
-primaryColor = "#8ad4bf"
-
-# ── Claro ────────────────────────────────────────────────
-#
-# Se conserva por si se alterna el tema desde el menú; es la
-# paleta original, alineada a los mismos radios y densidad.
-
-[theme.light]
-backgroundColor = "#fcfcfb"
-secondaryBackgroundColor = "#f2f1ee"
-textColor = "#14161a"
-borderColor = "#e2e0da"
-primaryColor = "#1f8a6b"
-linkColor = "#176e55"
-
-codeBackgroundColor = "#f2f1ee"
-dataframeHeaderBackgroundColor = "#f2f1ee"
-dataframeBorderColor = "#e2e0da"
-
-chartCategoricalColors = [
-    "#1f8a6b",
-    "#eb6834",
-    "#1baf7a",
-    "#8b5cf6",
-    "#d99b12",
-    "#2a78d6",
-]
-
-[theme.light.sidebar]
-backgroundColor = "#f6f5f2"
-secondaryBackgroundColor = "#eceae5"
-borderColor = "#e2e0da"
-primaryColor = "#1f8a6b"
+[theme.sidebar]
+backgroundColor = "#181818"
+secondaryBackgroundColor = "#252526"
+borderColor = "#2b2b2b"
+primaryColor = "#0078d4"

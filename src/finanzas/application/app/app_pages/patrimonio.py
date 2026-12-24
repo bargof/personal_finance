@@ -11,10 +11,12 @@ from finanzas.application.app.components import (
     grafico_patrimonio,
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     reportar_error,
     tabla_equivalente,
 )
+from finanzas.application.app.theme import encabezado
 from finanzas.application.services.patrimonio_service import FUENTE_CAPTURADO
 from finanzas.domain.enums import Liquidez, OrigenSaldo, TipoCuenta, TipoPatrimonio
 
@@ -30,11 +32,14 @@ from finanzas.domain.enums import Liquidez, OrigenSaldo, TipoCuenta, TipoPatrimo
 
 servicios = obtener_servicios()
 
-st.title("Patrimonio")
-st.caption(
-    "Los saldos salen de los movimientos. Verifica un saldo real de vez en "
-    "cuando —el de hoy en la app del banco, o el de un estado de cuenta— y "
-    "el sistema deduce el resto, hacia adelante y hacia atrás."
+encabezado(
+    "Saldos y deudas",
+    antetitulo="Cuentas",
+    bajada=(
+        "Los saldos salen de los movimientos. Verifica uno real de vez en "
+        "cuando —el de hoy en la app del banco— y el sistema deduce el resto, "
+        "hacia adelante y hacia atrás."
+    ),
 )
 
 SUBTIPOS = ("Inmueble", "Vehículo", "Otros bienes", "Préstamo personal", "Otro")
@@ -99,11 +104,9 @@ with st.container(horizontal=True):
 sin_ancla = servicios.patrimonio.cuentas_sin_ancla()
 if not sin_ancla.empty:
     nombres = ", ".join(str(nombre) for nombre in sin_ancla["nombre"])
-    st.warning(
-        f"{len(sin_ancla)} cuentas no tienen ningún saldo verificado, así que su "
-        f"saldo se suma desde cero: {nombres}. Verifica el saldo de hoy abajo "
-        "y el sistema deduce cómo estaban antes.",
-        icon=":material/link_off:",
+    st.caption(
+        f":material/link_off: **{len(sin_ancla)} sin saldo verificado** —se suman "
+        f"desde cero—: {nombres}."
     )
 
 descuadres = servicios.patrimonio.descuadres()
@@ -120,9 +123,10 @@ if not descuadres.empty:
             st.error(
                 f"**{fila.cuenta}** · del {fila.desde:%d/%m/%Y} al "
                 f"{fila.hasta:%d/%m/%Y}: con los {fila.movimientos} movimientos "
-                f"registrados debería cerrar en {moneda(fila.esperado, decimales=2)} "
-                f"y cerró en {moneda(fila.saldo_final, decimales=2)}. "
-                f"Faltan {moneda(abs(fila.diferencia), decimales=2)} que "
+                "registrados debería cerrar en "
+                f"{moneda_md(fila.esperado, decimales=2)} "
+                f"y cerró en {moneda_md(fila.saldo_final, decimales=2)}. "
+                f"Faltan {moneda_md(abs(fila.diferencia), decimales=2)} que "
                 f"{signo} sin registrarse.",
                 icon=":material/rule:",
             )

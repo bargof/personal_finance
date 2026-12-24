@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time as time_module
 from datetime import date, time, timedelta
 
 import pandas as pd
@@ -8,13 +9,16 @@ import streamlit as st
 from finanzas.application.app.components import (
     ABRIR_EXPLORAR,
     FOCO_PARECIDOS,
-    PESTANA_MOVIMIENTOS,
+    VISTA_EXPLORAR,
+    VISTA_REGISTRAR,
     avisar_parecidos,
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     reportar_error,
 )
+from finanzas.application.app.theme import encabezado
 from finanzas.application.services.movimientos_service import DIAS_PARECIDO
 from finanzas.domain import captura
 from finanzas.domain.enums import (
@@ -46,12 +50,21 @@ from finanzas.domain.enums import (
 servicios = obtener_servicios()
 catalogos = servicios.catalogos.opciones_captura()
 
-st.title("Movimientos")
-st.caption(
-    "Captura el monto siempre en positivo: el tipo define si suma o resta. "
-    "Con tarjeta de crédito el gasto queda pagado por la tarjeta; pagarla "
-    "después es un **traspaso**, no otro gasto."
-)
+# Esta página es dos vistas: la captura a mano, que la página Registrar
+# trae junto a la importación, y la tabla para explorar y corregir, que
+# es lo que se ve al abrirla directamente. Registrar la ejecuta con
+# `VISTA_MOVIMIENTOS` puesto; aquí sólo se lee.
+VISTA = globals().get("VISTA_MOVIMIENTOS", VISTA_EXPLORAR)
+
+if VISTA == VISTA_EXPLORAR:
+    encabezado(
+        "Explorar",
+        antetitulo="Registrar",
+        bajada=(
+            "Busca lo que registraste, revísalo uno por uno y corrígelo. Para "
+            "capturar algo nuevo, ve a la pestaña Registrar."
+        ),
+    )
 
 if catalogos["cuentas"].empty or catalogos["categorias"].empty:
     st.warning(
@@ -86,6 +99,15 @@ ALTO_FILA = 44
 ALTO_ENCABEZADO = 45
 FILAS_CON_FILTROS = 7
 FILAS_SIN_FILTROS = 15
+
+#: Lo último registrado —su contenido y cuándo— para no escribirlo dos
+#: veces con un doble toque, y cuántos segundos cuenta como el mismo.
+ULTIMA_FIRMA = "ultima_firma_registrada"
+SEGUNDOS_REPETIDO = 8.0
+
+#: Aviso que sobrevive al rerun después de guardar: el saldo de hoy no
+#: cambia porque un saldo verificado posterior ya lo incluye.
+AVISO_CUBIERTO = "aviso_saldo_cubierto"
 
 #: Alto de las tarjetas de total, para que midan lo mismo tengan delta o
 #: no. Sin él, las tres primeras quedan más bajas que las dos últimas.
@@ -484,7 +506,11 @@ def _formulario(prefijo: str, actual: pd.Series | None) -> dict[str, object]:
                             "Fecha de pago",
                             value=pagado_actual or fecha,
                             format="DD/MM/YYYY",
-                            key=k("fecha_pago"),
+                            # La clave sigue al valor guardado: si al
+                            # corregir la fecha el servicio corre también
+                            # la de pago, el campo arranca de la nueva y no
+                            # devuelve la vieja al guardar otra vez.
+                            key=k(f"fecha_pago_{pagado_actual or fecha}"),
                         )
                     else:
                         fecha_pago = None
@@ -621,7 +647,7 @@ def _formulario(prefijo: str, actual: pd.Series | None) -> dict[str, object]:
                     "Cuándo lo reporta el banco. Por defecto, un día después: "
                     "es con lo que se reconoce al importar el estado de cuenta."
                 ),
-                key=k("fbanco"),
+                key=k(f"fbanco_{_fecha(actual, 'fecha_banco') or fecha}"),
             )
 
         nota = st.text_area(
@@ -680,14 +706,14 @@ def _editor_productos(base: pd.DataFrame, monto: float, key: str) -> pd.DataFram
 
     if resto < -0.01:
         st.warning(
-            f"Los productos suman {moneda(abs(resto))} más que el monto del "
+            f"Los productos suman {moneda_md(abs(resto))} más que el monto del "
             "movimiento.",
             icon=":material/balance:",
         )
     elif suma and resto > 0.01:
         st.caption(
-            f"Detallado {moneda(suma)} de {moneda(monto)} · quedan "
-            f"{moneda(resto)} sin apuntar"
+            f"Detallado {moneda_md(suma)} de {moneda_md(monto)} · quedan "
+            f"{moneda_md(resto)} sin apuntar"
         )
     elif suma:
         st.caption("El detalle cubre el movimiento completo.")
@@ -718,7 +744,7 @@ def _detalle(actual: pd.Series) -> dict[str, object]:
         with cabecera[0]:
             st.markdown(
                 f"**Movimiento {movimiento_id}** · {_texto(actual, 'tipo')} de "
-                f"{moneda(float(actual['monto']), decimales=2)} en "
+                f"{moneda_md(float(actual['monto']), decimales=2)} en "
                 f"{_texto(actual, 'cuenta')}"
             )
             pista = f"Registrado el {actual['fecha']:%d/%m/%Y}"
@@ -761,6 +787,36 @@ def _detalle(actual: pd.Series) -> dict[str, object]:
     return valores
 
 
+def _avisar_si_lo_cubre_un_saldo(valores: dict[str, object]) -> None:
+    """
+    Avisa si el saldo de hoy no va a cambiar por lo que se acaba de guardar.
+
+    Pasa cuando la cuenta tiene un saldo verificado en esa fecha o después:
+    el saldo de hoy sale de ahí y lo anterior ya va dentro. Sin el aviso,
+    parece que lo guardado no se guardó.
+    """
+    cuentas = [valores["cuenta_id"], valores.get("cuenta_destino_id")]
+    fecha = valores.get("fecha_pago") or valores.get("fecha")
+    cubren = servicios.patrimonio.saldos_que_lo_cubren(cuentas, fecha)
+    if not cubren:
+        return
+    detalle = ", ".join(f"**{cuenta}** ({dia:%d/%m})" for cuenta, dia in cubren)
+    aviso = (
+        f"Guardado, pero el saldo de hoy no cambia: {detalle} tiene un saldo "
+        "verificado de esa fecha o posterior, y el saldo se calcula desde ahí. "
+        "Si con esto ya no cuadra, aparece como descuadre en **Saldos y deudas**."
+    )
+    # El aviso tiene que sobrevivir al rerun que sigue a guardar.
+    st.session_state[AVISO_CUBIERTO] = aviso
+
+
+def _mostrar_aviso_cubierto() -> None:
+    """Enseña, una sola vez, el aviso de que un saldo verificado cubre lo guardado."""
+    aviso = st.session_state.pop(AVISO_CUBIERTO, None)
+    if aviso:
+        st.warning(aviso, icon=":material/lock_clock:")
+
+
 def _guardar(movimiento_id: int, valores: dict[str, object]) -> bool:
     """Escribe el movimiento; devuelve si pudo."""
     try:
@@ -770,6 +826,7 @@ def _guardar(movimiento_id: int, valores: dict[str, object]) -> bool:
         return False
 
     invalidar_datos()
+    _avisar_si_lo_cubre_un_saldo(valores)
     return True
 
 
@@ -903,7 +960,13 @@ def _filtrados() -> tuple[pd.DataFrame, bool]:
         with filtros_1[0]:
             rango = st.date_input(
                 "Rango de fechas",
-                value=(date.today() - timedelta(days=90), date.today()),
+                # Un año hacia atrás y un mes hacia adelante. Con 90 días
+                # hasta hoy, lo capturado de hace cuatro meses o con fecha
+                # futura se guardaba bien pero no salía en la tabla.
+                value=(
+                    date.today() - timedelta(days=365),
+                    date.today() + timedelta(days=31),
+                ),
                 format="DD/MM/YYYY",
                 key="fechas",
                 bind="query-params",
@@ -1047,27 +1110,17 @@ def _filtrados() -> tuple[pd.DataFrame, bool]:
     return encontrados, caja.open
 
 
-EXPLORAR = "Explorar y editar"
-
-# «Ver más» de un aviso de duplicado pide la pestaña de explorar, pero no
-# la puede cambiar él mismo: cuando se dibuja, las pestañas ya existen y
-# su estado está cerrado. La petición queda en la sesión y se recoge
-# aquí, antes de crearlas.
-if st.session_state.pop(ABRIR_EXPLORAR, False):
-    st.session_state[PESTANA_MOVIMIENTOS] = EXPLORAR
-
-registrar, explorar = st.tabs(
-    ["Registrar", EXPLORAR],
-    key=PESTANA_MOVIMIENTOS,
-    on_change="rerun",
-)
+# «Ver más» de un aviso de duplicado trae aquí desde la captura; la
+# petición ya se cumplió al llegar, y no debe volver a moverla.
+if VISTA == VISTA_EXPLORAR:
+    st.session_state.pop(ABRIR_EXPLORAR, None)
 
 
 # ═══════════════════════════════════════════════════════════
 # Registrar
 # ═══════════════════════════════════════════════════════════
 
-with registrar:
+if VISTA == VISTA_REGISTRAR:
     valores = _formulario("mov", None)
 
     # El detalle de una compra de varias cosas se captura aquí, en
@@ -1099,12 +1152,32 @@ with registrar:
                     key="mov_productos",
                 )
 
+    # Un doble toque —o el teléfono que reenvía al recuperar la conexión—
+    # registraba el mismo movimiento dos veces en el mismo segundo. Lo
+    # idéntico a lo último registrado hace un momento no se vuelve a
+    # escribir; para capturar dos iguales a propósito basta esperar.
+    firma = repr(sorted((clave, str(valor)) for clave, valor in valores.items()))
+    previo = st.session_state.get(ULTIMA_FIRMA)
+
     if st.button("Registrar movimiento", type="primary", icon=":material/add:"):
+        repetido = (
+            previo is not None
+            and previo[0] == firma
+            and time_module.monotonic() - previo[1] < SEGUNDOS_REPETIDO
+        )
         try:
+            if repetido:
+                raise ValueError(
+                    "Ese movimiento ya quedó registrado hace un momento. Si de "
+                    "verdad son dos iguales, espera unos segundos y vuelve a "
+                    "registrarlo."
+                )
             nuevo_id = servicios.movimientos.registrar(**valores)
         except ValueError as error:
             reportar_error(error)
         else:
+            st.session_state[ULTIMA_FIRMA] = (firma, time_module.monotonic())
+            _avisar_si_lo_cubre_un_saldo(valores)
             cuantos = 0
             if productos_nuevos is not None:
                 cuantos = servicios.productos.reemplazar(nuevo_id, productos_nuevos)
@@ -1119,9 +1192,10 @@ with registrar:
                 sufijo += f" · {cuantos} productos"
             st.success(
                 f"Movimiento {nuevo_id} registrado por "
-                f"{moneda(float(valores['monto']))}{sufijo}.",
+                f"{moneda_md(float(valores['monto']))}{sufijo}.",
                 icon=":material/check_circle:",
             )
+            _mostrar_aviso_cubierto()
 
     # Al final de la pantalla: es un aviso, no un paso de la captura, y
     # estorba entre los campos.
@@ -1131,15 +1205,16 @@ with registrar:
         float(valores["monto"]),
         clave="captura",
         excluir=[ultimo] if ultimo else [],
-        en_movimientos=True,
     )
 
 
 # ═══════════════════════════════════════════════════════════
-# Explorar y editar
+# Explorar y corregir
 # ═══════════════════════════════════════════════════════════
 
-with explorar:
+if VISTA == VISTA_EXPLORAR:
+    _mostrar_aviso_cubierto()
+
     # Con un recorrido abierto, la pestaña es el recorrido: la tabla y
     # sus filtros estorbarían encima de lo que se está corrigiendo.
     en_revision = st.session_state.get(EDICION)
@@ -1158,7 +1233,7 @@ with explorar:
         with st.container(border=True):
             st.markdown("**Posibles duplicados**")
             st.caption(
-                f"Lo registrado por {moneda(foco['monto'], decimales=2)} entre "
+                f"Lo registrado por {moneda_md(foco['monto'], decimales=2)} entre "
                 f"el {desde_foco:%d/%m/%Y} y el {hasta_foco:%d/%m/%Y}. "
                 "Selecciona uno en la tabla para abrir su detalle."
             )
@@ -1189,15 +1264,14 @@ with explorar:
         )
         st.stop()
 
-    totales = st.columns(5)
-    totales[0].metric("Movimientos", len(movimientos), border=True, height=ALTO_TOTAL)
-    totales[1].metric(
+    totales = st.columns(4)
+    totales[0].metric(
         "Ingresos",
         moneda(movimientos["ingreso_real"].sum()),
         border=True,
         height=ALTO_TOTAL,
     )
-    totales[2].metric(
+    totales[1].metric(
         "Gastos",
         moneda(movimientos["gasto_real"].sum()),
         border=True,
@@ -1206,7 +1280,7 @@ with explorar:
     ahorro_neto = float(
         movimientos["patrimonio_creado"].sum() - movimientos["ahorro_retirado"].sum()
     )
-    totales[3].metric(
+    totales[2].metric(
         "Ahorro neto",
         moneda(ahorro_neto),
         delta=f"retiros {moneda(movimientos['ahorro_retirado'].sum())}"
@@ -1218,7 +1292,7 @@ with explorar:
         help="Lo que entró a cuentas de ahorro o inversión menos lo que salió.",
     )
     adeudo = float(movimientos["por_pagar"].sum())
-    totales[4].metric(
+    totales[3].metric(
         "Por pagar",
         moneda(adeudo),
         delta=f"{int((movimientos['por_pagar'] > 0).sum())} movimientos",
@@ -1335,9 +1409,8 @@ with explorar:
     marcados = [int(identificador) for identificador in editado.index[editado["abrir"]]]
     if not marcados:
         st.caption(
-            "La descripción se edita aquí mismo. Marca **Abrir** en las filas "
-            "que quieras revisar completas: se abren una por pantalla, como "
-            "al importar."
+            f"{len(movimientos)} movimientos. La descripción se edita aquí "
+            "mismo; marca **Abrir** para revisar uno completo."
         )
         st.stop()
 
@@ -1348,12 +1421,12 @@ with explorar:
 
     resumen = (
         f"**{len(elegidos)} seleccionado{'s' if len(elegidos) > 1 else ''}** · "
-        f"suman {moneda(elegidos['monto'].sum())}"
+        f"suman {moneda_md(elegidos['monto'].sum())}"
     )
     if not deben.empty:
         resumen += (
             f" · {len(deben)} pendientes de pago por "
-            f"{moneda(float(deben['por_pagar'].sum()))}"
+            f"{moneda_md(float(deben['por_pagar'].sum()))}"
         )
     st.markdown(resumen)
 

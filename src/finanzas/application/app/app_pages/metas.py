@@ -8,6 +8,7 @@ from finanzas.application.app.components import (
     insignia_estado,
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     reportar_error,
 )
@@ -125,7 +126,7 @@ if not tablero.empty:
                 else:
                     invalidar_datos()
                     st.success(
-                        f"{moneda(abono)} abonados a «{elegida}».",
+                        f"{moneda_md(abono)} abonados a «{elegida}».",
                         icon=":material/check_circle:",
                     )
                     st.rerun()
@@ -162,8 +163,8 @@ if not tablero.empty:
             brecha = actual["aporte_necesario"] - actual["aporte_mensual_planeado"]
             st.warning(
                 f"Para llegar a tiempo necesitas aportar "
-                f"{moneda(float(actual['aporte_necesario']))} al mes, "
-                f"{moneda(float(brecha))} más de lo planeado.",
+                f"{moneda_md(float(actual['aporte_necesario']))} al mes, "
+                f"{moneda_md(float(brecha))} más de lo planeado.",
                 icon=":material/warning:",
             )
 

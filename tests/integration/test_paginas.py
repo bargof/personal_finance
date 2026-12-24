@@ -23,6 +23,7 @@ APP_DIR = (
 
 PAGINAS = (
     "streamlit_app.py",
+    "app_pages/registrar.py",
     "app_pages/movimientos.py",
     "app_pages/importar.py",
     "app_pages/presupuesto.py",
@@ -32,6 +33,7 @@ PAGINAS = (
     "app_pages/patrimonio.py",
     "app_pages/suscripciones.py",
     "app_pages/pagos.py",
+    "app_pages/fijos.py",
     "app_pages/analisis.py",
     "app_pages/catalogos.py",
     "app_pages/configuracion.py",
@@ -80,4 +82,5 @@ def test_el_dashboard_muestra_sus_indicadores() -> None:
     assert not prueba.exception
     etiquetas = {metrica.label for metrica in prueba.metric}
 
-    assert {"Ingresos", "Gastos", "Score financiero"} <= etiquetas
+    # Las cifras del mes están siempre; las del periodo, cuando hay datos.
+    assert {"Ingreso del mes", "Disponible hoy", "Por pagar"} <= etiquetas

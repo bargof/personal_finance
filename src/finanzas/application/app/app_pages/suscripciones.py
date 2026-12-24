@@ -9,6 +9,7 @@ from finanzas.application.app.components import (
     grafico_barras,
     invalidar_datos,
     moneda,
+    moneda_md,
     obtener_servicios,
     reportar_error,
     tabla_equivalente,
@@ -31,11 +32,13 @@ servicios = obtener_servicios()
 suscripciones = servicios.suscripciones.listar()
 resumen = servicios.suscripciones.resumen()
 
-st.title("Gastos fijos")
+# «Fijos y deudas» la trae en una pestaña, con su propia cabecera.
+if not globals().get("INCRUSTADA"):
+    st.title("Gastos fijos")
 st.caption(
     "Lo que se cobra solo o toca pagar cada tanto: suscripciones y gastos "
     "fijos como la renta o el celular. Con su próximo cobro, cada uno aparece "
-    "en **Pagos del mes** con su fecha y si ya lo pagaste. El costo mensual "
+    "en **El plan** con su fecha y si ya lo pagaste. El costo mensual "
     "normaliza cualquier frecuencia, para comparar un cobro anual con uno "
     "mensual."
 )
@@ -73,7 +76,7 @@ else:
     if not proximos.empty:
         st.warning(
             f"{len(proximos)} cobros en los próximos 30 días por "
-            f"{moneda(float(proximos['costo_por_cobro'].sum()))}.",
+            f"{moneda_md(float(proximos['costo_por_cobro'].sum()))}.",
             icon=":material/event_upcoming:",
         )
 

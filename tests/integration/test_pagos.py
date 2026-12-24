@@ -742,12 +742,18 @@ def test_cada_desglose_suma_su_cifra(pagos, cargos, patrimonio, servicio, ids_ca
     )
 
 
-def test_una_cuenta_en_negativo_aparece_pero_no_suma(patrimonio, ids_catalogo):
+def test_una_cuenta_en_negativo_resta_y_lo_dice(patrimonio, ids_catalogo):
+    """
+    Lo que salió, salió: en cero escondía el gasto.
+
+    Registrar algo pagado en efectivo sin el retiro que lo trajo no movía
+    lo disponible, y parecía que no se había guardado.
+    """
     patrimonio.verificar_saldo(ids_catalogo["cuenta"], date(2026, 10, 1), -300.0)
 
     detalle = patrimonio.activos_liquidos_detalle(HOY).set_index("concepto")
 
-    assert detalle.loc["Cuenta principal", "monto"] == 0
+    assert detalle.loc["Cuenta principal", "monto"] == -300.0
     assert "negativo" in detalle.loc["Cuenta principal", "nota"]
 
 
@@ -1048,3 +1054,20 @@ def test_la_anticipacion_se_puede_cambiar(pagos, cargos, servicio, ids_catalogo)
 def test_la_anticipacion_se_valida(pagos):
     with pytest.raises(ValueError, match="0 a 31"):
         pagos.fijar_anticipacion(40)
+
+
+def test_un_saldo_verificado_posterior_cubre_lo_que_se_registra_antes(
+    patrimonio, ids_catalogo
+):
+    """Lo de antes del saldo verificado ya va dentro: el saldo de hoy no cambia."""
+    patrimonio.verificar_saldo(ids_catalogo["cuenta"], date(2026, 10, 10), 5_000.0)
+
+    cubren = patrimonio.saldos_que_lo_cubren(
+        [ids_catalogo["cuenta"]], date(2026, 10, 3), hoy=date(2026, 10, 20)
+    )
+    despues = patrimonio.saldos_que_lo_cubren(
+        [ids_catalogo["cuenta"]], date(2026, 10, 15), hoy=date(2026, 10, 20)
+    )
+
+    assert cubren == [("Cuenta principal", date(2026, 10, 10))]
+    assert despues == []

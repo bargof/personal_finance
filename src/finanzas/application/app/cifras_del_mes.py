@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from finanzas.analytics.aggregations import MESES_ES
-from finanzas.application.app.components import moneda, obtener_servicios
+from finanzas.application.app.components import moneda, moneda_md, obtener_servicios
 from finanzas.application.services.pagos_service import (
     COMO_OTRO,
     COMO_PENDIENTE,
@@ -59,7 +59,7 @@ COLUMNAS_INGRESO_FIJO = {
 #: Alto de cada cifra, en píxeles. Fijo y el mismo que las tarjetas de
 #: cuentas del Dashboard: sin él, una cifra con línea de detalle y otra
 #: sin ella miden distinto, y el renglón se ve disparejo.
-ALTO_CIFRA = 92
+ALTO_CIFRA = 80
 
 
 def _desglose(clave: str, etiqueta: str):
@@ -155,9 +155,9 @@ def cifras_del_mes(
                 )
 
             st.caption(
-                f"Llegó **{moneda(resumen.recibido, decimales=2)}** y falta "
-                f"**{moneda(resumen.por_recibir, decimales=2)}**: "
-                f"**{moneda(resumen.ingresos, decimales=2)}** en el mes."
+                f"Llegó **{moneda_md(resumen.recibido, decimales=2)}** y falta "
+                f"**{moneda_md(resumen.por_recibir, decimales=2)}**: "
+                f"**{moneda_md(resumen.ingresos, decimales=2)}** en el mes."
             )
 
             excluidos = ingresos[ingresos["cuenta_como"] == COMO_RESTRINGIDA]
@@ -197,7 +197,7 @@ def cifras_del_mes(
                         "nota": st.column_config.TextColumn("Nota", width="medium"),
                     },
                 )
-                st.caption(f"Suman **{moneda(resumen.disponible, decimales=2)}**.")
+                st.caption(f"Suman **{moneda_md(resumen.disponible, decimales=2)}**.")
 
     with tarjetas[2], st.container(border=True):
         vencido = (
@@ -267,22 +267,22 @@ def cifras_del_mes(
                     },
                 )
                 st.caption(
-                    f"Vas a pagar **{moneda(plan_mes.a_pagar, decimales=2)}** y "
-                    f"pospones {moneda(plan_mes.pospuesto, decimales=2)}. Se "
-                    "cambia en **Plan hasta diciembre**."
+                    f"Vas a pagar **{moneda_md(plan_mes.a_pagar, decimales=2)}** y "
+                    f"pospones {moneda_md(plan_mes.pospuesto, decimales=2)}. Se "
+                    "cambia en **El plan**."
                 )
                 st.markdown("**Sin plan: todo lo que toca pagar**")
             else:
                 st.markdown("**Todo lo que ya toca pagar**")
             st.markdown(
                 f"- Gastos fijos del mes sin pagar: "
-                f"**{moneda(resumen.fijos_pendientes, decimales=2)}**\n"
+                f"**{moneda_md(resumen.fijos_pendientes, decimales=2)}**\n"
                 f"- Exigible de tus deudas: "
-                f"**{moneda(resumen.exigible, decimales=2)}**\n"
+                f"**{moneda_md(resumen.exigible, decimales=2)}**\n"
                 f"- Resto del saldo de tus tarjetas: "
-                f"**{moneda(resumen.saldo_tarjetas, decimales=2)}**\n"
+                f"**{moneda_md(resumen.saldo_tarjetas, decimales=2)}**\n"
                 f"- Gastos registrados sin pagar: "
-                f"**{moneda(resumen.sin_pagar, decimales=2)}**"
+                f"**{moneda_md(resumen.sin_pagar, decimales=2)}**"
             )
             if not pendientes.empty:
                 st.dataframe(
@@ -302,9 +302,10 @@ def cifras_del_mes(
                     },
                 )
             st.caption(
-                f"Suman **{moneda(resumen.por_pagar, decimales=2)}**. Nada se cuenta "
-                "dos veces: de una tarjeta, lo exigible y el resto suman su saldo; "
-                "un gasto fijo registrado y sin pagar va sólo como gasto sin pagar."
+                f"Suman **{moneda_md(resumen.por_pagar, decimales=2)}**. Nada se "
+                "cuenta dos veces: de una tarjeta, lo exigible y el resto suman "
+                "su saldo; un gasto fijo registrado y sin pagar va sólo como "
+                "gasto sin pagar."
             )
 
     queda = plan_mes.balance if plan_mes is not None else resumen.queda
@@ -337,10 +338,11 @@ def cifras_del_mes(
                 st.markdown(
                     "| | |\n|---|---:|\n"
                     + "".join(
-                        f"| {concepto} | {moneda(valor, decimales=2)} |\n"
+                        f"| {concepto} | {moneda_md(valor, decimales=2)} |\n"
                         for concepto, valor in calculo
                     )
-                    + f"| **= Queda** | **{moneda(plan_mes.balance, decimales=2)}** |"
+                    + "| **= Queda** | "
+                    + f"**{moneda_md(plan_mes.balance, decimales=2)}** |"
                 )
                 st.caption(
                     "Cuenta lo que entra este mes —la nómina que falta y los "
@@ -363,17 +365,17 @@ def cifras_del_mes(
             st.markdown(
                 "| | |\n|---|---:|\n"
                 + "".join(
-                    f"| {concepto} | {moneda(valor, decimales=2)} |\n"
+                    f"| {concepto} | {moneda_md(valor, decimales=2)} |\n"
                     for concepto, valor in filas_calculo
                 )
-                + f"| **= Queda** | **{moneda(resumen.queda, decimales=2)}** |"
+                + f"| **= Queda** | **{moneda_md(resumen.queda, decimales=2)}** |"
             )
             st.caption(
                 "No cuenta el ingreso que falta por recibir"
                 + (
-                    f" ({moneda(resumen.por_recibir, decimales=2)}); con él "
+                    f" ({moneda_md(resumen.por_recibir, decimales=2)}); con él "
                     "quedarían "
-                    f"{moneda(resumen.queda + resumen.por_recibir, decimales=2)}."
+                    f"{moneda_md(resumen.queda + resumen.por_recibir, decimales=2)}."
                     if resumen.por_recibir
                     else "."
                 )
@@ -387,15 +389,15 @@ def cifras_del_mes(
     if not vencidos.empty:
         st.error(
             f"{len(vencidos)} pagos vencidos por "
-            f"{moneda(float(vencidos['monto'].sum()))}.",
+            f"{moneda_md(float(vencidos['monto'].sum()))}.",
             icon=":material/error:",
         )
     if plan_mes is not None:
         if plan_mes.balance < 0:
             st.warning(
-                f"Con tu plan te faltan {moneda(-plan_mes.balance)} este mes: "
+                f"Con tu plan te faltan {moneda_md(-plan_mes.balance)} este mes: "
                 "quedan como deuda nueva para el mes siguiente. Cámbialo en "
-                "**Plan hasta diciembre**.",
+                "**El plan**.",
                 icon=":material/account_balance_wallet:",
             )
     elif resumen.queda < 0:
@@ -407,7 +409,7 @@ def cifras_del_mes(
             else ""
         )
         st.warning(
-            f"Con lo disponible hoy te faltan {moneda(faltan)} para cubrir todo lo "
+            f"Con lo disponible hoy te faltan {moneda_md(faltan)} para cubrir todo lo "
             f"por pagar.{alcance}",
             icon=":material/account_balance_wallet:",
         )

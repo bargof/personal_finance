@@ -133,8 +133,22 @@ def version_datos() -> int:
 
     Las funciones cacheadas la reciben como argumento: al cambiar, Streamlit
     recalcula en vez de servir un tablero viejo tras una escritura.
+
+    Sale de la propia base —cuándo se escribió por última vez— y no sólo de
+    la sesión. La caché es una para todo el servidor, y con un contador por
+    sesión cada sesión empezaba en cero: lo guardado desde el celular no
+    aparecía en la computadora hasta que caducara la caché, y dos sesiones
+    con el mismo número de escrituras se servían el tablero la una a la
+    otra. El contador de la sesión se suma encima por si dos escrituras
+    caen en el mismo instante del reloj del archivo.
     """
-    return st.session_state.setdefault("version_datos", 0)
+    from finanzas.config.settings import settings
+
+    try:
+        escrito = settings.db_path.stat().st_mtime_ns
+    except OSError:
+        escrito = 0
+    return escrito + st.session_state.setdefault("version_datos", 0)
 
 
 def invalidar_datos() -> None:
@@ -183,8 +197,20 @@ def tablero_del_periodo(periodo: str) -> TableroPeriodo:
 
 
 def moneda(valor: float, simbolo: str = "$", decimales: int = 0) -> str:
-    """Formatea un importe como moneda."""
+    """Formatea un importe como moneda; el signo va antes del símbolo: −$300."""
+    if round(valor, decimales) < 0:
+        return f"−{simbolo}{-valor:,.{decimales}f}"
     return f"{simbolo}{valor:,.{decimales}f}"
+
+
+def moneda_md(valor: float, simbolo: str = "$", decimales: int = 0) -> str:
+    """
+    El importe para un texto con Markdown: con el «$» escapado.
+
+    Streamlit lee lo que va entre dos «$» como una fórmula: «debe $0 de
+    $20,000» salía como código y la mitad de las cifras desaparecían.
+    """
+    return moneda(valor, simbolo, decimales).replace("$", r"\$")
 
 
 def porcentaje(valor: float, decimales: int = 0) -> str:
@@ -200,12 +226,10 @@ def insignia_estado(estado: str) -> str:
 # ── Selector de periodo ──────────────────────────────────
 
 
-def selector_periodo(clave: str = "periodo_activo") -> str:
+def _periodos_del_selector() -> list[str]:
     """
-    Dibuja el selector de periodo en la barra lateral y devuelve el elegido.
-
-    Ofrece los periodos con movimientos más el mes en curso, para poder
-    empezar a capturar un mes que aún no existe en la base.
+    Los periodos con movimientos más el mes en curso, con el histórico
+    primero: es el punto de partida, y un mes es un filtro.
     """
     servicios = obtener_servicios()
     disponibles = servicios.analytics.periodos_disponibles()
@@ -214,25 +238,43 @@ def selector_periodo(clave: str = "periodo_activo") -> str:
     if actual not in disponibles:
         disponibles = [actual, *disponibles]
 
-    # El histórico va primero y es el punto de partida; un mes es un filtro.
-    disponibles = [agg.HISTORICO, *disponibles]
+    return [agg.HISTORICO, *disponibles]
 
-    if clave in st.session_state and st.session_state[clave] in disponibles:
-        indice = disponibles.index(st.session_state[clave])
-    else:
-        indice = 0
 
-    with st.sidebar:
-        elegido = st.selectbox(
-            "Periodo",
-            disponibles,
-            index=indice,
-            format_func=agg.etiqueta_periodo,
-            key=clave,
-            help="Histórico es todo lo registrado. Elige un mes para filtrar.",
-        )
+def periodo_elegido(clave: str = "periodo_activo") -> str:
+    """
+    El periodo que el selector tiene puesto, sin dibujarlo.
 
-    return elegido
+    Sirve para calcular con el periodo antes del lugar de la página donde
+    va el selector: el valor de un widget ya está en `session_state` al
+    empezar el rerun.
+    """
+    disponibles = _periodos_del_selector()
+    elegido = st.session_state.get(clave)
+
+    return elegido if elegido in disponibles else agg.HISTORICO
+
+
+def selector_periodo(clave: str = "periodo_activo") -> str:
+    """
+    Dibuja el selector de periodo donde se llama y devuelve el elegido.
+
+    Va en la página y no en la barra lateral, que es sólo de iconos.
+    Ofrece los periodos con movimientos más el mes en curso, para poder
+    empezar a capturar un mes que aún no existe en la base.
+    """
+    disponibles = _periodos_del_selector()
+    indice = disponibles.index(periodo_elegido(clave))
+
+    return st.selectbox(
+        "Periodo",
+        disponibles,
+        index=indice,
+        format_func=agg.etiqueta_periodo,
+        key=clave,
+        help="Histórico es todo lo registrado. Elige un mes para filtrar.",
+        width=240,
+    )
 
 
 def opciones_periodo(extra: str | None = None) -> list[str]:
@@ -337,7 +379,7 @@ def grafico_barras(
 
     return (
         alt.Chart(datos)
-        .mark_bar(color=tema.paleta().serie_1, cornerRadius=5, size=17)
+        .mark_bar(color=tema.paleta().serie_1, cornerRadius=3, size=17)
         .encode(
             **codificacion,
             tooltip=[
@@ -570,14 +612,19 @@ def reportar_error(error: Exception) -> None:
 # mirarlo de cerca en Movimientos.
 
 
-#: Lo que «Ver más» deja pedido en la sesión: qué mirar, y que
-#: la página de movimientos abra la pestaña donde se mira.
+#: Lo que «Ver más» deja pedido en la sesión: qué mirar, y que se abra
+#: la vista de explorar, donde se mira.
 FOCO_PARECIDOS = "foco_parecidos"
 ABRIR_EXPLORAR = "abrir_explorar"
-PESTANA_MOVIMIENTOS = "pestana_movimientos"
 
-#: A dónde lleva «Ver más» desde cualquier otra página.
+#: A dónde lleva «Ver más» desde la captura o la importación: la página de
+#: movimientos abierta directamente, que es la vista de explorar.
 PAGINA_MOVIMIENTOS = Path(__file__).resolve().parent / "app_pages" / "movimientos.py"
+
+#: Las dos vistas de movimientos. Abierta directamente, la página es la de
+#: explorar; Registrar la ejecuta con la de captura, junto a la importación.
+VISTA_REGISTRAR = "registrar"
+VISTA_EXPLORAR = "explorar"
 
 #: Cuántos parecidos se enumeran en el aviso antes de resumir.
 _PARECIDOS_A_LA_VISTA = 3
@@ -661,8 +708,8 @@ def avisar_parecidos(
         Ids que no cuentan como duplicado: el movimiento que se edita, o
         el que esta misma línea del documento ya guardó.
     en_movimientos : bool
-        True si el aviso se dibuja en la propia página de movimientos,
-        donde «Ver más» no navega, sólo cambia de pestaña.
+        True si el aviso se dibuja en la vista de explorar, donde «Ver
+        más» no navega: sólo vuelve a dibujar la tabla con los parecidos.
     al_salir : callable, optional
         Se ejecuta antes de navegar, para que quien esté a media
         captura pueda dejar su avance a salvo.
@@ -681,7 +728,7 @@ def avisar_parecidos(
         st.warning(
             f"**Posible duplicado** · ya hay {cuantos} "
             f"movimiento{'s' if cuantos > 1 else ''} por "
-            f"{moneda(float(monto), decimales=2)} con esta fecha "
+            f"{moneda_md(float(monto), decimales=2)} con esta fecha "
             "(o un día antes o después).",
             icon=":material/content_copy:",
         )
@@ -699,7 +746,7 @@ def avisar_parecidos(
             key=f"ver_parecidos_{clave}",
             icon=":material/open_in_new:",
             help=(
-                "Abre estos movimientos en «Explorar y editar», donde "
+                "Abre estos movimientos en «Explorar», donde "
                 "puedes revisarlos uno por uno."
             ),
         ):

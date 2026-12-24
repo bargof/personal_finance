@@ -109,6 +109,24 @@ def test_llega_hasta_diciembre(pagos, escenario):
     assert [m.mes.month for m in plan] == [9, 10, 11, 12]
 
 
+def test_con_hasta_llega_al_diciembre_del_anio_que_sigue(pagos, escenario):
+    plan = pagos.plan(SEPTIEMBRE, HOY, hasta=date(SEPTIEMBRE.year + 1, 12, 1))
+
+    assert plan[0].mes == SEPTIEMBRE
+    assert plan[-1].mes == date(SEPTIEMBRE.year + 1, 12, 1)
+    assert len(plan) == 16
+
+
+def test_el_horizonte_no_cambia_los_primeros_meses(pagos, escenario):
+    """Planear más lejos no mueve lo que se decide en los meses de antes."""
+    corto = pagos.plan(SEPTIEMBRE, HOY)
+    largo = pagos.plan(SEPTIEMBRE, HOY, hasta=date(SEPTIEMBRE.year + 1, 12, 1))
+
+    for antes, despues in zip(corto, largo[: len(corto)], strict=True):
+        assert antes.balance == pytest.approx(despues.balance)
+        assert antes.pospuesto == pytest.approx(despues.pospuesto)
+
+
 def test_renta_y_tarjeta_primero_el_adeudo_se_pospone(pagos, escenario):
     """
     Hay 6,000 y además la nómina del 30: 13,000.
@@ -1139,3 +1157,91 @@ def test_un_cargo_de_debito_no_se_da_por_pagado_al_verificar(
     patrimonio.verificar_saldo(ids_catalogo["cuenta"], hoy, 1_000.0)
 
     assert _cargo(pagos, cargo_id, hoy)["estado"] == "Vencido"
+
+
+# ── Lo simulado deja de contar cuando llega lo real ──────
+#
+# El aguinaldo que se adelanta, el retiro del fondo que ya se hizo: en
+# cuanto se registra el movimiento real, el dinero ya está en las cuentas
+# y seguir contando el simulado lo sumaría dos veces.
+
+
+def _movimientos(db_path) -> MovimientosService:
+    return MovimientosService(
+        MovimientosRepository(db_path), CatalogosRepository(db_path)
+    )
+
+
+def test_el_aguinaldo_registrado_reemplaza_al_simulado(db_path, pagos, ids_catalogo):
+    hoy = date(2026, 12, 18)
+    pagos.crear_simulado("ingreso", "Aguinaldo", 7_300.0, 20, mes=date(2026, 12, 1))
+    antes = pagos.simulados_del_mes(date(2026, 12, 1), "ingreso", hoy)
+
+    _movimientos(db_path).registrar(
+        fecha=date(2026, 12, 17),
+        tipo=TipoMovimiento.INGRESO,
+        monto=7_295.40,
+        categoria_id=ids_catalogo["sueldo"],
+        cuenta_id=ids_catalogo["cuenta"],
+        descripcion="Depósito ITAM",
+    )
+
+    assert [s["monto"] for s in antes] == [7_300.0]
+    assert pagos.simulados_del_mes(date(2026, 12, 1), "ingreso", hoy) == []
+
+
+def test_un_ingreso_distinto_no_cumple_el_simulado(db_path, pagos, ids_catalogo):
+    hoy = date(2026, 12, 18)
+    pagos.crear_simulado("ingreso", "Aguinaldo", 7_300.0, 20, mes=date(2026, 12, 1))
+
+    _movimientos(db_path).registrar(
+        fecha=date(2026, 12, 17),
+        tipo=TipoMovimiento.INGRESO,
+        monto=350.0,
+        categoria_id=ids_catalogo["sueldo"],
+        cuenta_id=ids_catalogo["cuenta"],
+        descripcion="Me pagaron el café",
+    )
+
+    assert len(pagos.simulados_del_mes(date(2026, 12, 1), "ingreso", hoy)) == 1
+
+
+def test_el_retiro_hecho_se_descuenta_del_simulado(db_path, pagos, fondo, ids_catalogo):
+    hoy = date(2026, 10, 10)
+    octubre = date(2026, 10, 1)
+    pagos.fijar_retiro(octubre, fondo, 3_000.0, hoy)
+    traspaso = CatalogosRepository(db_path).mapa_nombre_id("categorias")[
+        "Traspaso entre cuentas"
+    ]
+
+    _movimientos(db_path).registrar(
+        fecha=date(2026, 10, 5),
+        tipo=TipoMovimiento.TRANSFERENCIA,
+        monto=2_000.0,
+        categoria_id=traspaso,
+        cuenta_id=fondo,
+        cuenta_destino_id=ids_catalogo["cuenta"],
+    )
+
+    # Ya llegaron 2,000 a la cuenta: del retiro simulado sólo faltan 1,000.
+    assert pagos._retiros_del_mes(octubre, hoy) == [("Fondo", 1_000.0)]
+    # Y el fondo no se descuenta dos veces: 10,000 − 2,000 reales − 1,000.
+    assert pagos.fondo_restante(hasta=octubre, hoy=hoy) == pytest.approx(7_000.0)
+
+
+def test_desmarcar_quita_la_marca_de_cualquier_mes(db_path, pagos):
+    """
+    Un cargo de una sola vez marcado como pagado vale en todos los meses.
+
+    Desmarcarlo desde otro mes —la lista lo enseña tachado ahí también—
+    tiene que quitar la marca de donde se puso; si no, seguiría pagado.
+    """
+    plan = PlanRepository(db_path)
+    clave = "fijo:1:2026-09-15"
+    pagos.decidir(date(2026, 9, 1), clave, "pagado")
+    assert clave in plan.claves_pagadas()
+
+    pagos.desmarcar_pagado(date(2026, 10, 1), clave)
+
+    assert clave not in plan.claves_pagadas()
+    assert pagos.decisiones(date(2026, 9, 1)) == {}
