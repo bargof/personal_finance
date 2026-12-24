@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
 
 # ═══════════════════════════════════════════
@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     db_filename: str = Field(
         default="finanzas.db",
         description="Nombre del archivo SQLite",
+    )
+
+    # --- API para la app móvil ---
+    api_token: SecretStr = Field(
+        default=SecretStr(""),
+        description="Token que la app manda en cada petición. Va en .env.",
     )
 
     # --- Titular ---

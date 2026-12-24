@@ -1,0 +1,11 @@
+# Todo fuera, salvo lo que la imagen necesita: así la base, los respaldos
+# y el token no pueden acabar dentro de ella por descuido.
+*
+!pyproject.toml
+!poetry.lock
+!app.py
+!.streamlit
+!scripts
+!src
+**/__pycache__
+.streamlit/secrets.toml

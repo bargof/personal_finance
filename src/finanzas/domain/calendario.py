@@ -41,6 +41,21 @@ def cobro_en_mes(referencia: date, frecuencia: str, anio: int, mes: int) -> date
     return date(anio, mes, min(referencia.day, ultimo))
 
 
+def proximo_cobro(referencia: date, frecuencia: str, hoy: date) -> date:
+    """
+    El primer cobro de hoy en adelante.
+
+    La referencia se guarda una vez y no se mueve con cada cobro; si ya
+    pasó, se avanza con la misma regla que usa el plan.
+    """
+    mes = hoy.replace(day=1)
+    fecha = referencia
+    while fecha < hoy:
+        fecha = cobro_en_mes(referencia, frecuencia, mes.year, mes.month) or fecha
+        mes = date(mes.year + mes.month // 12, mes.month % 12 + 1, 1)
+    return fecha
+
+
 # ═══════════════════════════════════════════════════════════
 # Ciclo de pago de una deuda
 #

@@ -1,0 +1,71 @@
+# La web y la API sobre la misma base.
+#
+#   python3 scripts/token_api.py --asegurar   una vez, crea el token en .env
+#   docker compose up -d --build              arranca
+#   docker compose down                       detiene (la base se queda)
+#
+# Los puertos sólo se abren en la propia máquina; hacia tus aparatos los
+# publica Tailscale con HTTPS:
+#
+#   tailscale serve --bg --https=443  http://127.0.0.1:8501
+#   tailscale serve --bg --https=8443 http://127.0.0.1:8000
+#
+# No lo corras a la vez que scripts/servir.sh sobre el mismo data/: en Mac
+# el contenedor vive en otra máquina virtual, los candados de SQLite no se
+# ven entre las dos, y escribir desde ambos puede dañar la base.
+
+x-comun: &comun
+  build: .
+  image: finanzas
+  restart: unless-stopped
+  init: true
+  env_file: .env
+  environment:
+    TZ: America/Mexico_City
+    DATA_DIR: /app/data
+  volumes:
+    - ./data:/app/data
+    - ./logs:/app/logs
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  api:
+    <<: *comun
+    command: >-
+      python -m uvicorn finanzas.api.main:app
+      --host 0.0.0.0 --port 8000 --no-access-log
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck: &salud
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request as u; u.urlopen('http://127.0.0.1:8000/salud', timeout=3)
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+
+  web:
+    <<: *comun
+    command: >-
+      python -m streamlit run app.py
+      --server.address 0.0.0.0 --server.port 8501 --server.headless true
+      --server.fileWatcherType none
+      --server.enableXsrfProtection false --server.enableCORS false
+    ports:
+      - "127.0.0.1:8501:8501"
+    # La API prepara la base; la web espera para no hacerlo a la vez.
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      <<: *salud
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)

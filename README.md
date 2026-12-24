@@ -49,8 +49,10 @@ src/finanzas/
         services/            Casos de uso
         app/                 Interfaz Streamlit (main + app_pages)
     analytics/               Agregaciones y KPIs del tablero
+    api/                     API HTTP de la app móvil
     intelligence/            Punto de extensión para ML y LLM
 tests/                       Unitarias e integración
+ios/                         App de iPhone (SwiftUI)
 ```
 
 Las páginas sólo hablan con servicios; los servicios, con repositorios; y los
@@ -137,6 +139,38 @@ Reparte 100 puntos entre cuatro señales, con la misma fórmula del Excel:
 | Disciplina de presupuesto | 25 | Gasto frente al presupuesto activo |
 | Fondo de emergencia | 25 | Meses de gasto esencial cubiertos |
 | Control de deseos | 15 | Gasto discrecional bajo su techo |
+
+## Servidor y app móvil
+
+La app de iPhone (`ios/`) no abre la base: le habla a una API
+(`src/finanzas/api`) que usa los mismos servicios que la web, así que las
+reglas y las cifras son las mismas en los dos lados.
+
+```
+iPhone ──┐                          ┌─ API (8000)  ─┐
+         ├─ Tailscale (HTTPS) ─ Mac ┤               ├─ servicios ─ finanzas.db
+Web    ──┘                          └─ Web (8501)  ─┘
+```
+
+**Arrancar.** `./scripts/servir.sh` levanta las dos y dice la dirección que
+va en la app. Con `./scripts/servir.sh privado` la web también entra sólo
+por Tailscale: úsalo si la Mac se conecta a wifis que no son tuyas, porque
+la web no pide contraseña. La primera vez hay que habilitar Serve y HTTPS
+en la cuenta de Tailscale; el script enseña el enlace.
+
+**El token.** `.venv/bin/python scripts/token_api.py` lo copia al
+portapapeles para pegarlo en la app. Si pierdes el teléfono, quítalo de
+Tailscale, cámbialo con `--nuevo` y reinicia el servidor.
+
+**La app.** Abre `ios/Finanzas.xcodeproj`, elige tu equipo en *Signing &
+Capabilities*, conecta el iPhone y dale Run.
+
+**En contenedor.** `docker compose up -d --build` corre lo mismo; los
+detalles están en `compose.yaml`. Es una cosa o la otra: nunca el
+contenedor y `servir.sh` a la vez sobre la misma base.
+
+Las pruebas de interfaz (`ios/FinanzasUITests`) escriben movimientos:
+apúntalas siempre a un servidor con una copia de la base.
 
 ## Desarrollo
 
