@@ -12,6 +12,12 @@ from finanzas.application.app.components import (
     obtener_servicios,
     reportar_error,
 )
+from finanzas.application.app.objetivos import (
+    compras_seguras,
+    disponible_tras_plan,
+    mes_del_plan,
+)
+from finanzas.application.app.objetivos import metas as metas_a_la_vista
 from finanzas.domain.enums import Prioridad
 
 # ═══════════════════════════════════════════════════════════
@@ -96,6 +102,19 @@ else:
         "suele ser la que más rinde.",
         icon=":material/flag:",
     )
+
+# ── Cómo van y qué se puede comprar ──────────────────────
+#
+# Lo mismo que en Inicio: el avance de cada meta y, contra lo que queda
+# después del plan del mes, qué de la lista de deseos es seguro comprar.
+
+avance_col, compras_col = st.columns(2, gap="medium")
+with avance_col, st.container(border=True):
+    st.markdown("##### Avance")
+    metas_a_la_vista()
+with compras_col, st.container(border=True):
+    st.markdown("##### ¿Es seguro comprarlo?")
+    compras_seguras(disponible_tras_plan(mes_del_plan()))
 
 # ── Gestionar una meta ───────────────────────────────────
 

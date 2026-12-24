@@ -96,6 +96,59 @@ class PatrimonioService:
             "patrimonio_neto": round(activos - pasivos, 2),
         }
 
+    def desde_el_cierre(
+        self, fecha: date | None = None
+    ) -> tuple[date, dict[int, list[float]], dict[str, list[float]]]:
+        """
+        Cómo se movió cada saldo del último fin de mes a `fecha`, día por día.
+
+        Es lo que dibujan las tarjetas de cuentas: el cambio contra el
+        cierre del mes anterior y la gráfica chica de cómo llegó ahí.
+
+        Returns
+        -------
+        tuple
+            El día del cierre; por cuenta, su saldo con el signo del libro
+            cada día; y los totales de cada día —«activos», «pasivos» y
+            «patrimonio_neto»— armados igual que `resumen`.
+        """
+        fecha = fecha or date.today()
+        cierre = fecha.replace(day=1) - timedelta(days=1)
+        dias = [cierre + timedelta(days=n) for n in range((fecha - cierre).days + 1)]
+        libros = self._repo.libros(solo_activas=True)
+        por_cuenta = {
+            cuenta_id: [libro.saldo_a(dia).saldo for dia in dias]
+            for cuenta_id, libro in libros.items()
+        }
+
+        posiciones = self._repo.listar()
+        por_lado = (
+            posiciones.groupby("tipo")["saldo"].sum()
+            if not posiciones.empty
+            else pd.Series(dtype=float)
+        )
+        bienes = float(por_lado.get("Activo", 0.0))
+        otras_deudas = float(por_lado.get("Pasivo", 0.0))
+
+        totales: dict[str, list[float]] = {
+            "activos": [],
+            "pasivos": [],
+            "patrimonio_neto": [],
+        }
+        for indice, dia in enumerate(dias):
+            saldos = [serie[indice] for serie in por_cuenta.values()]
+            activos = sum(s for s in saldos if s > 0) + bienes
+            pasivos = (
+                sum(-s for s in saldos if s < 0)
+                + otras_deudas
+                + self._repo.por_pagar_a(dia)
+            )
+            totales["activos"].append(round(activos, 2))
+            totales["pasivos"].append(round(pasivos, 2))
+            totales["patrimonio_neto"].append(round(activos - pasivos, 2))
+
+        return cierre, por_cuenta, totales
+
     def activos_liquidos(self, fecha: date | None = None) -> float:
         """
         Suma lo que se puede usar de inmediato: efectivo, débito y ahorro.

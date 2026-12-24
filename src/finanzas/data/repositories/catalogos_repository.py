@@ -360,6 +360,8 @@ _CONVERSORES = {
     "umbral_gasto_pequeno": float,
     "alerta_presupuesto": float,
     "dia_inicio_ciclo": int,
+    "compra_segura_tope": float,
+    "compra_segura_colchon": float,
 }
 
 _DESCRIPCIONES = {
@@ -370,4 +372,8 @@ _DESCRIPCIONES = {
     "umbral_gasto_pequeno": "Monto máximo para considerar un gasto microgasto.",
     "alerta_presupuesto": "% de presupuesto usado que dispara la alerta.",
     "dia_inicio_ciclo": "Día en que arranca el ciclo mensual.",
+    "compra_segura_tope": "Costo máximo de un deseo para que sea seguro comprarlo.",
+    "compra_segura_colchon": (
+        "Lo que debe quedar después del plan del mes y de la compra."
+    ),
 }

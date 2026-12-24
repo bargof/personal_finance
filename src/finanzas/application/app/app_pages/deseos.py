@@ -5,10 +5,14 @@ import streamlit as st
 from finanzas.application.app.components import (
     invalidar_datos,
     moneda,
-    moneda_md,
     obtener_servicios,
     porcentaje,
     reportar_error,
+)
+from finanzas.application.app.objetivos import (
+    compras_seguras,
+    disponible_tras_plan,
+    mes_del_plan,
 )
 from finanzas.application.app.theme import paleta, rotulo
 from finanzas.domain.enums import EstadoDeseo, Prioridad
@@ -37,47 +41,46 @@ st.caption(
 # Saldo contra el que se mide
 # ═══════════════════════════════════════════════════════════
 
-if saldos.empty:
-    st.warning(
-        "Ninguna cuenta tiene saldo en el balance, así que no hay contra qué "
-        "comparar. Liga tus cuentas en **Saldos y deudas** para verlo.",
-        icon=":material/link_off:",
-    )
-    saldo_elegido = 0.0
-    nombre_cuenta = "sin cuenta"
-else:
-    rotulo("Saldo disponible")
+# Lo que hay para gastar es lo que queda después de pagar el plan del
+# mes: lo de las cuentas que ya está comprometido no se puede usar.
+plan_mes = mes_del_plan()
+tras_plan = disponible_tras_plan(plan_mes)
 
-    with st.container(horizontal=True):
+rotulo("Saldo disponible")
+with st.container(horizontal=True):
+    st.metric(
+        "Queda después del plan",
+        moneda(tras_plan),
+        border=True,
+        help=(
+            "Lo disponible hoy, más lo que entra este mes, menos lo que vas "
+            "a pagar según El plan. Es contra lo que se mide la lista."
+        ),
+    )
+    if not saldos.empty:
         st.metric(
             "Total en cuentas",
             moneda(float(saldos["saldo"].sum())),
             border=True,
-            help="Suma de todas las cuentas activas con saldo en el balance.",
+            help="Suma de todas las cuentas activas con saldo, sin el plan.",
         )
-        liquidas = saldos[saldos["liquidez"] == "Alta"]
-        if not liquidas.empty:
-            st.metric(
-                "Disponible de inmediato",
-                moneda(float(liquidas["saldo"].sum())),
-                border=True,
-                help="Sólo las cuentas de liquidez alta.",
-            )
-        st.metric("Cuentas", len(saldos), border=True)
 
-    opciones = {"Todas las cuentas": float(saldos["saldo"].sum())} | {
-        f"{fila.cuenta}": float(fila.saldo) for fila in saldos.itertuples()
-    }
-    nombre_cuenta = st.selectbox(
-        "Medir contra",
-        list(opciones),
-        help="Los deseos de abajo se comparan contra el saldo de lo que elijas.",
-    )
-    saldo_elegido = opciones[nombre_cuenta]
+opciones = {"Lo que queda después del plan": tras_plan} | (
+    {"Todas las cuentas": float(saldos["saldo"].sum())}
+    | {f"{fila.cuenta}": float(fila.saldo) for fila in saldos.itertuples()}
+    if not saldos.empty
+    else {}
+)
+nombre_cuenta = st.selectbox(
+    "Medir contra",
+    list(opciones),
+    help="Los deseos de abajo se comparan contra lo que elijas.",
+)
+saldo_elegido = opciones[nombre_cuenta]
 
-    st.caption(
-        f"Comparando contra **{moneda_md(saldo_elegido)}** de {nombre_cuenta.lower()}."
-    )
+with st.container(border=True):
+    st.markdown("##### ¿Es seguro comprarlo?")
+    compras_seguras(tras_plan)
 
 
 deseos = servicios.deseos.listar(saldo_elegido)

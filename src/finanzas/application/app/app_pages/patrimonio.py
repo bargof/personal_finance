@@ -96,12 +96,47 @@ SIN_PAGAR = "Gastos sin pagar"
 
 @dataclass(frozen=True, slots=True)
 class Tarjeta:
-    """Una cifra del tablero de cuentas: qué es, cuánto y qué hay que saber."""
+    """
+    Una cifra del tablero de cuentas: qué es, cuánto y qué hay que saber.
+
+    `serie` es cómo se movió desde el último cierre de mes, día por día y
+    con el mismo signo que `monto`. En una deuda, subir es deber más.
+    """
 
     nombre: str
     monto: float
     nota: str
     alerta: bool = False
+    serie: tuple[float, ...] = ()
+    deuda: bool = False
+
+
+def _cambio(serie: list[float] | tuple[float, ...], deuda: bool) -> dict[str, object]:
+    """
+    El indicador de una cifra contra el último cierre de mes.
+
+    Sube en verde y baja en rojo; en una deuda, al revés: deber más es
+    malo. La gráfica chica toma el mismo color.
+    """
+    if len(serie) < 2:
+        return {"delta": None, "delta_color": "off", "delta_arrow": "off"}
+    diferencia = round(serie[-1] - serie[0], 2)
+    if abs(diferencia) < 0.005:
+        return {
+            "delta": "sin cambio",
+            "delta_color": "off",
+            "delta_arrow": "off",
+            "delta_description": f"desde el {CIERRE:%d/%m}",
+            "chart_data": list(serie),
+        }
+    signo = "-" if diferencia < 0 else "+"
+    return {
+        "delta": f"{signo}{moneda(abs(diferencia), decimales=2)}",
+        "delta_color": "inverse" if deuda else "normal",
+        "delta_arrow": "auto",
+        "delta_description": f"desde el {CIERRE:%d/%m}",
+        "chart_data": list(serie),
+    }
 
 
 def _tarjetas(tarjetas: list[Tarjeta]) -> None:
@@ -111,15 +146,29 @@ def _tarjetas(tarjetas: list[Tarjeta]) -> None:
         for columna, tarjeta in zip(
             columnas, tarjetas[inicio : inicio + POR_RENGLON], strict=False
         ):
-            with columna:
+            with columna, st.container(border=True):
                 st.metric(
                     tarjeta.nombre,
                     moneda(tarjeta.monto, decimales=2),
-                    delta=tarjeta.nota or None,
-                    delta_color="inverse" if tarjeta.alerta else "off",
-                    delta_arrow="off",
-                    border=True,
+                    chart_type="area",
+                    **_cambio(tarjeta.serie, tarjeta.deuda),
                 )
+                nota = html.escape(tarjeta.nota) if tarjeta.nota else "&nbsp;"
+                st.caption(f":red[{nota}]" if tarjeta.alerta else nota)
+
+
+def _subtotal(tarjetas: list[Tarjeta]) -> str:
+    """El cambio de un grupo desde el cierre, en su color, para su rótulo."""
+    con_serie = [t for t in tarjetas if len(t.serie) >= 2]
+    if not con_serie:
+        return ""
+    diferencia = round(sum(t.serie[-1] - t.serie[0] for t in con_serie), 2)
+    if abs(diferencia) < 0.005:
+        return ""
+    bueno = (diferencia < 0) == tarjetas[0].deuda
+    color = "green" if bueno else "red"
+    flecha = "↑" if diferencia > 0 else "↓"
+    return f" &nbsp;:{color}[{flecha} {moneda_md(abs(diferencia), decimales=2)}]"
 
 
 def _lado(
@@ -142,7 +191,10 @@ def _lado(
             continue
         subtotal = round(sum(t.monto for t in tarjetas), 2)
         subtotales.append((grupo, subtotal))
-        st.markdown(f"**{grupo}** &nbsp;·&nbsp; {moneda_md(subtotal, decimales=2)}")
+        st.markdown(
+            f"**{grupo}** &nbsp;·&nbsp; {moneda_md(subtotal, decimales=2)}"
+            + _subtotal(tarjetas)
+        )
         _tarjetas(tarjetas)
     if not subtotales:
         st.caption("Nada de este lado.")
@@ -178,6 +230,10 @@ adeudo = resumen["por_pagar"]
 
 liquidos = servicios.patrimonio.activos_liquidos(fecha_balance)
 
+# Cómo se llegó a cada cifra desde el último fin de mes: el indicador y
+# la gráfica chica de cada tarjeta.
+CIERRE, SERIES, TOTALES = servicios.patrimonio.desde_el_cierre(fecha_balance)
+
 # La ecuación del estado de situación financiera, de izquierda a derecha:
 # lo que tienes, menos lo que debes, es lo que vales.
 ecuacion = st.columns([4, 1, 4, 1, 4], vertical_alignment="center")
@@ -185,14 +241,10 @@ with ecuacion[0]:
     st.metric(
         "Activos · lo que tienes",
         moneda(resumen["activos"], decimales=2),
-        delta=f"{moneda(liquidos)} disponibles de inmediato",
-        delta_color="off",
-        delta_arrow="off",
         border=True,
-        help=(
-            "Las cuentas con saldo a favor y los bienes. «Disponible»: "
-            "efectivo, débito y ahorro que no esté restringido."
-        ),
+        chart_type="area",
+        **_cambio(TOTALES["activos"], deuda=False),
+        help=("Las cuentas con saldo a favor y los bienes."),
     )
 with ecuacion[1]:
     st.markdown(SIGNO.format("−"), unsafe_allow_html=True)
@@ -200,16 +252,9 @@ with ecuacion[2]:
     st.metric(
         "Pasivos · lo que debes",
         moneda(resumen["pasivos"], decimales=2),
-        delta=(
-            f"incluye {moneda(adeudo)} de gastos sin pagar"
-            if adeudo
-            else f"en {int((saldos['saldo'] < -0.005).sum())} cuentas"
-            if not saldos.empty
-            else None
-        ),
-        delta_color="off",
-        delta_arrow="off",
         border=True,
+        chart_type="area",
+        **_cambio(TOTALES["pasivos"], deuda=True),
         help=(
             "Tarjetas y préstamos, otras deudas, y lo gastado que a esa fecha "
             "no había salido de ninguna cuenta."
@@ -221,11 +266,20 @@ with ecuacion[4]:
     st.metric(
         "Patrimonio neto · lo que vales",
         moneda(resumen["patrimonio_neto"], decimales=2),
-        delta="activos − pasivos",
-        delta_color="off",
-        delta_arrow="off",
         border=True,
+        chart_type="area",
+        help="Activos menos pasivos.",
+        **_cambio(TOTALES["patrimonio_neto"], deuda=False),
     )
+st.caption(
+    f"{moneda_md(liquidos)} de los activos están disponibles de inmediato"
+    + (
+        f"; los pasivos incluyen {moneda_md(adeudo)} de gastos sin pagar"
+        if adeudo
+        else ""
+    )
+    + f". Cada indicador compara contra el cierre del {CIERRE:%d/%m/%Y}."
+)
 
 # ── Guardarraíles ────────────────────────────────────────
 #
@@ -328,24 +382,35 @@ with cuentas_tab:
         cero_activo, cero_pasivo = [], []
 
         for fila in saldos.sort_values("saldo_visto", ascending=False).itertuples():
-            if abs(fila.saldo) < 0.005:
+            serie = tuple(SERIES.get(int(fila.cuenta_id), ()))
+            se_movio = any(abs(valor) > 0.005 for valor in serie)
+            if abs(fila.saldo) < 0.005 and not se_movio:
                 (cero_pasivo if fila.lado == "Pasivo" else cero_activo).append(
                     str(fila.cuenta)
                 )
-            elif fila.saldo > 0:
+            elif fila.saldo > 0 or (abs(fila.saldo) < 0.005 and fila.lado != "Pasivo"):
                 nota, alerta = _nota_activo(fila)
                 activos[GRUPOS_ACTIVO.get(str(fila.tipo), "Otras cuentas")].append(
-                    Tarjeta(str(fila.cuenta), float(fila.saldo), nota, alerta)
-                )
-            elif fila.lado == "Pasivo":
-                nota, alerta = _nota_deuda(fila)
-                pasivos[GRUPOS_PASIVO.get(str(fila.tipo), OTRAS_DEUDAS)].append(
-                    Tarjeta(str(fila.cuenta), -float(fila.saldo), nota, alerta)
+                    Tarjeta(str(fila.cuenta), float(fila.saldo), nota, alerta, serie)
                 )
             else:
-                nota, alerta = _nota_activo(fila)
-                pasivos[EN_NEGATIVO].append(
-                    Tarjeta(str(fila.cuenta), -float(fila.saldo), nota, alerta)
+                # Se enseña lo que se debe, en positivo: la serie también.
+                debe = tuple(-valor for valor in serie)
+                if fila.lado == "Pasivo":
+                    nota, alerta = _nota_deuda(fila)
+                    grupo = GRUPOS_PASIVO.get(str(fila.tipo), OTRAS_DEUDAS)
+                else:
+                    nota, alerta = _nota_activo(fila)
+                    grupo = EN_NEGATIVO
+                pasivos[grupo].append(
+                    Tarjeta(
+                        str(fila.cuenta),
+                        -float(fila.saldo),
+                        nota,
+                        alerta,
+                        debe,
+                        deuda=True,
+                    )
                 )
 
         for posicion in posiciones.itertuples():
@@ -359,7 +424,9 @@ with cuentas_tab:
             if str(posicion.tipo) == str(TipoPatrimonio.ACTIVO):
                 activos[BIENES].append(tarjeta)
             else:
-                pasivos[OTRAS_DEUDAS].append(tarjeta)
+                pasivos[OTRAS_DEUDAS].append(
+                    Tarjeta(tarjeta.nombre, tarjeta.monto, tarjeta.nota, deuda=True)
+                )
 
         if adeudo:
             pasivos[SIN_PAGAR].append(
@@ -367,6 +434,7 @@ with cuentas_tab:
                     "Gastos sin pagar",
                     float(adeudo),
                     "ya gastado y sin salir de ninguna cuenta · ver «Por pagar»",
+                    deuda=True,
                 )
             )
 

@@ -92,6 +92,53 @@ class DeseosService:
             "falta_total": float(max(df["costo"].sum() - saldo, 0.0)),
         }
 
+    def compras_seguras(
+        self, disponible: float, tope: float = 0.0, colchon: float = 0.0
+    ) -> pd.DataFrame:
+        """
+        Dice de cada deseo si es seguro comprarlo hoy, y por qué.
+
+        Es seguro si cuesta a lo más `tope` (cero: sin tope) y, después de
+        pagar el plan del mes y comprarlo, siguen quedando al menos
+        `colchon`. `disponible` es justo eso: lo que queda luego del plan.
+        Cada deseo se mide solo, no sumado a los demás.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Los deseos de la lista con `queda` (lo que quedaría tras
+            comprarlo), `seguro` y `motivo`; primero los seguros, por
+            prioridad y luego por costo.
+        """
+        df = self._repo.listar(incluir_comprados=False)
+        if df.empty:
+            return df.assign(queda=[], seguro=[], motivo=[])
+
+        df = df.copy()
+        df["queda"] = (disponible - df["costo"]).round(2)
+
+        def motivo(fila) -> str:
+            if tope and fila.costo > tope:
+                return f"cuesta más que tu tope de {tope:,.0f}"
+            if fila.queda < colchon:
+                falta = colchon - fila.queda
+                return f"te quedarían {falta:,.0f} menos que tu colchón"
+            return ""
+
+        df["motivo"] = [motivo(fila) for fila in df.itertuples()]
+        df["seguro"] = df["motivo"] == ""
+        orden = {
+            str(Prioridad.ALTA): 0,
+            str(Prioridad.MEDIA): 1,
+            str(Prioridad.BAJA): 2,
+        }
+        df["_orden"] = df["prioridad"].map(orden).fillna(3)
+        return (
+            df.sort_values(["seguro", "_orden", "costo"], ascending=[False, True, True])
+            .drop(columns="_orden")
+            .reset_index(drop=True)
+        )
+
     def agregar(
         self,
         nombre: str,

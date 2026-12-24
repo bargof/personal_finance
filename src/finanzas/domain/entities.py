@@ -616,4 +616,10 @@ class ReglasFinancieras:
     umbral_gasto_pequeno: float = 200.0
     alerta_presupuesto: float = 0.90
     dia_inicio_ciclo: int = 1
+    #: Lo más que cuesta un deseo para que comprarlo sea seguro; cero, sin
+    #: tope.
+    compra_segura_tope: float = 0.0
+    #: Lo que tiene que seguir quedando después de pagar el plan del mes y
+    #: comprarlo.
+    compra_segura_colchon: float = 0.0
     campos_extra: dict[str, str] = field(default_factory=dict)

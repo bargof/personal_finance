@@ -116,6 +116,34 @@ with reglas_tab:
                 step=1,
             )
 
+            st.markdown("**¿Es seguro comprarlo?** · para la lista de deseos")
+            fila_3 = st.columns(2)
+            with fila_3[0]:
+                tope_compra = st.number_input(
+                    "Que cueste menos de",
+                    min_value=0.0,
+                    value=float(reglas.compra_segura_tope),
+                    step=100.0,
+                    format="%.2f",
+                    help="Lo más que puede costar un deseo para comprarlo sin "
+                    "pensarlo dos veces. Cero: sin tope.",
+                )
+            with fila_3[1]:
+                colchon_compra = st.number_input(
+                    "Y que me queden al menos",
+                    min_value=0.0,
+                    value=float(reglas.compra_segura_colchon),
+                    step=500.0,
+                    format="%.2f",
+                    help="Lo que tiene que seguir quedando después de pagar el "
+                    "plan del mes y de comprarlo.",
+                )
+            st.caption(
+                "Un deseo es seguro si cumple las dos: se mide contra lo que te "
+                "queda después de pagar el plan del mes, no contra todo lo que "
+                "hay en las cuentas."
+            )
+
             if st.form_submit_button(
                 "Guardar reglas", type="primary", icon=":material/save:"
             ):
@@ -129,6 +157,8 @@ with reglas_tab:
                             umbral_gasto_pequeno=umbral_pequeno,
                             alerta_presupuesto=alerta,
                             dia_inicio_ciclo=int(dia_ciclo),
+                            compra_segura_tope=float(tope_compra),
+                            compra_segura_colchon=float(colchon_compra),
                         )
                     )
                 except ValueError as error:
@@ -153,6 +183,8 @@ with reglas_tab:
                     "Umbral de gasto pequeño",
                     "Alerta de presupuesto",
                     "Día de inicio del ciclo",
+                    "Compra segura: cuesta menos de",
+                    "Compra segura: me quedan al menos",
                 ],
                 "Valor": [
                     reglas.moneda,
@@ -162,6 +194,10 @@ with reglas_tab:
                     moneda(reglas.umbral_gasto_pequeno),
                     porcentaje(reglas.alerta_presupuesto, 0),
                     str(reglas.dia_inicio_ciclo),
+                    moneda(reglas.compra_segura_tope)
+                    if reglas.compra_segura_tope
+                    else "sin tope",
+                    moneda(reglas.compra_segura_colchon),
                 ],
             },
             hide_index=True,

@@ -18,6 +18,12 @@ from finanzas.application.app.components import (
     tabla_equivalente,
     tablero_del_periodo,
 )
+from finanzas.application.app.objetivos import (
+    compras_seguras,
+    disponible_tras_plan,
+    mes_del_plan,
+    metas,
+)
 from finanzas.application.app.theme import Renglon, encabezado, libro, rotulo
 from finanzas.domain.enums import TipoPatrimonio
 
@@ -45,13 +51,28 @@ encabezado(
     antetitulo=f"{DIAS_ES[hoy.weekday()]} {hoy.day} de {MESES_ES[hoy.month - 1]}",
 )
 
-# ── Este mes: las mismas cifras que Pagos y plan ─────────
+# ── Este mes: las mismas cifras que El plan ──────────────
 #
-# Son el mismo componente que dibuja esa página, no una copia: así el
-# «Por pagar» de aquí y el de allá no pueden decir cosas distintas.
+# Son el mismo componente que dibuja esa página, con lo que decidiste
+# en el plan: así el «Por pagar» y el «Queda» de aquí y de allá no
+# pueden decir cosas distintas.
 
 rotulo(f"Este mes · {nombre_mes(hoy)}")
-cifras_del_mes(hoy, clave="dashboard")
+plan_mes = mes_del_plan(hoy)
+cifras_del_mes(hoy, clave="dashboard", plan_mes=plan_mes)
+
+# ── Objetivos: cómo van las metas y qué se puede comprar ──
+#
+# Lo que hay para gastar es lo que queda después del plan del mes.
+
+rotulo("Tus objetivos")
+metas_col, deseos_col = st.columns(2, gap="medium")
+with metas_col, st.container(border=True):
+    st.markdown("##### Metas")
+    metas(limite=4)
+with deseos_col, st.container(border=True):
+    st.markdown("##### ¿Es seguro comprarlo?")
+    compras_seguras(disponible_tras_plan(plan_mes), limite=4)
 
 # ── Tus cuentas, como un libro ───────────────────────────
 #
