@@ -828,6 +828,32 @@ def test_cada_quincena_se_queda_con_su_pago(pagos, servicio, ids_catalogo, nomin
     assert fijos["recibido"].tolist() == [4_300.0, 3_100.0]
 
 
+def test_la_quincena_adelantada_ya_no_se_espera(pagos, servicio, ids_catalogo, nomina):
+    # En diciembre la segunda quincena llega el 18, lejos de su día 30.
+    diciembre, hoy = date(2026, 12, 1), date(2026, 12, 23)
+    _ingreso(servicio, ids_catalogo, date(2026, 12, 14), 4_085.40, "PAGO DE NOMINA")
+    _ingreso(servicio, ids_catalogo, date(2026, 12, 18), 5_641.30, "PAGO DE NOMINA")
+
+    fijos = pagos.ingresos_fijos_del_mes(diciembre, hoy)
+    resumen = pagos.resumen(diciembre, hoy)
+
+    assert fijos["recibido"].tolist() == [4_085.40, 5_641.30]
+    assert resumen.por_recibir == 0
+    assert resumen.recibido == pytest.approx(4_085.40 + 5_641.30)
+
+
+def test_una_quincena_no_se_lleva_la_de_la_otra(pagos, servicio, ids_catalogo, nomina):
+    # Sólo llegó la del 30: la primera sigue debiéndose, no se queda con ella.
+    _ingreso(servicio, ids_catalogo, date(2026, 10, 30), 3_100.0, "PAGO DE NOMINA")
+
+    fijos = pagos.ingresos_fijos_del_mes(OCTUBRE, date(2026, 10, 31))
+
+    assert fijos["estado"].tolist() == [
+        str(EstadoIngreso.ATRASADO),
+        str(EstadoIngreso.RECIBIDO),
+    ]
+
+
 def test_los_demas_ingresos_se_suman_encima(pagos, servicio, ids_catalogo, nomina):
     _ingreso(
         servicio,

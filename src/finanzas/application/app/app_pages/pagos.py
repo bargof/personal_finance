@@ -4,12 +4,20 @@ from datetime import date, timedelta
 
 import streamlit as st
 
-from finanzas.application.app.cifras_del_mes import cifras_del_mes, nombre_mes
+from finanzas.application.app.cifras_del_mes import (
+    cifras_del_mes,
+    cifras_planeadas,
+    nombre_mes,
+)
 from finanzas.application.app.components import (
     invalidar_datos,
     obtener_servicios,
 )
-from finanzas.application.app.plan_de_pagos import anio_elegido, dibujar_plan
+from finanzas.application.app.plan_de_pagos import (
+    anio_elegido,
+    dibujar_plan,
+    mes_elegido,
+)
 from finanzas.application.app.theme import encabezado
 from finanzas.application.services.pagos_service import (
     PASADOS_PLAN,
@@ -103,13 +111,18 @@ if modo_guardado == PASADOS_PLAN:
     )
 
 # El plan se arma una vez, por año: hasta el diciembre del que se eligió.
-# Las cifras de arriba siguen sus decisiones del mes, y la lista de abajo
-# lo dibuja completo.
+# Las cifras de arriba siguen al mes abierto en la lista: el de hoy con
+# lo real y sus decisiones; otro, como se planeó. Al salir de la página
+# se vuelve al de hoy.
 anterior = (mes - timedelta(days=1)).replace(day=1)
 desde = anterior if modo_guardado == PASADOS_PLAN else mes
 anio = anio_elegido(hoy, desde)
 vista = servicios.pagos.vista_del_plan(hoy, anio=anio)
 del_mes_actual = next((m for m in vista.meses if m.mes == mes), None)
-cifras_del_mes(mes, plan_mes=del_mes_actual)
+abierto = mes_elegido(vista, hoy, anio)
+if abierto is not None and abierto.mes != mes:
+    cifras_planeadas(abierto)
+else:
+    cifras_del_mes(mes, plan_mes=del_mes_actual)
 
 dibujar_plan(vista, hoy, anio)

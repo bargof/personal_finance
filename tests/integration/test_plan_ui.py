@@ -397,3 +397,21 @@ def test_se_planea_el_anio_siguiente_completo(con_tarjeta):
     assert any(
         m.label == f"Terminas diciembre {hoy.year + 1} con" for m in prueba.metric
     )
+
+
+def test_las_cifras_de_arriba_siguen_al_mes_abierto(con_tarjeta):
+    """Otro mes, como se planeó; al volver al de hoy, las reales."""
+    prueba = _pagina()
+    etiquetas = [m.label for m in prueba.metric]
+    assert "Ingreso del mes" in etiquetas
+
+    _ir_al_mes_siguiente(prueba)
+    meses = next(s for s in prueba.segmented_control if s.label == "Mes")
+    etiquetas = [m.label for m in prueba.metric]
+    assert f"Entra en {meses.value}" in etiquetas
+    assert f"Empiezas {meses.value} con" in etiquetas
+    assert "Ingreso del mes" not in etiquetas
+
+    # Al salir y volver, la página abre otra vez el mes de hoy.
+    otra = _pagina()
+    assert "Ingreso del mes" in [m.label for m in otra.metric]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+from dataclasses import dataclass
 from datetime import date
 
 import pandas as pd
@@ -16,9 +18,15 @@ from finanzas.application.app.components import (
     reportar_error,
     tabla_equivalente,
 )
-from finanzas.application.app.theme import encabezado
+from finanzas.application.app.theme import encabezado, rotulo
 from finanzas.application.services.patrimonio_service import FUENTE_CAPTURADO
-from finanzas.domain.enums import Liquidez, OrigenSaldo, TipoCuenta, TipoPatrimonio
+from finanzas.domain.enums import (
+    EstadoPago,
+    Liquidez,
+    OrigenSaldo,
+    TipoCuenta,
+    TipoPatrimonio,
+)
 
 # ═══════════════════════════════════════════════════════════
 # Patrimonio: lo que tienes y lo que debes, deducido
@@ -55,6 +63,100 @@ def _numero(valor: object) -> float | None:
     return None if valor is None or pd.isna(valor) else float(valor)
 
 
+#: El signo entre las cifras de la ecuación, grande y centrado.
+SIGNO = (
+    '<div style="text-align:center;font-size:2rem;font-weight:300;opacity:.55">{}</div>'
+)
+
+#: Cuántas tarjetas van por renglón.
+POR_RENGLON = 4
+
+#: El grupo de cada cuenta según de qué lado cae, en el orden en que se
+#: enseñan. El lado lo decide el signo del saldo —igual que el resumen—,
+#: para que las tarjetas sumen justo las cifras de arriba.
+GRUPOS_ACTIVO = {
+    "Efectivo": "Efectivo",
+    "Débito": "Débito",
+    "Vales": "Vales",
+    "Ahorro": "Ahorro",
+    "Inversión": "Inversiones",
+    "Crédito": "Tarjetas con saldo a favor",
+    "Préstamo": "Otras cuentas",
+    "Otro": "Otras cuentas",
+}
+GRUPOS_PASIVO = {
+    "Crédito": "Tarjetas de crédito",
+    "Préstamo": "Préstamos",
+}
+EN_NEGATIVO = "Cuentas en negativo"
+BIENES = "Otros bienes"
+OTRAS_DEUDAS = "Otras deudas"
+SIN_PAGAR = "Gastos sin pagar"
+
+
+@dataclass(frozen=True, slots=True)
+class Tarjeta:
+    """Una cifra del tablero de cuentas: qué es, cuánto y qué hay que saber."""
+
+    nombre: str
+    monto: float
+    nota: str
+    alerta: bool = False
+
+
+def _tarjetas(tarjetas: list[Tarjeta]) -> None:
+    """Las tarjetas de un grupo, de `POR_RENGLON` en `POR_RENGLON`."""
+    for inicio in range(0, len(tarjetas), POR_RENGLON):
+        columnas = st.columns(POR_RENGLON)
+        for columna, tarjeta in zip(
+            columnas, tarjetas[inicio : inicio + POR_RENGLON], strict=False
+        ):
+            with columna:
+                st.metric(
+                    tarjeta.nombre,
+                    moneda(tarjeta.monto, decimales=2),
+                    delta=tarjeta.nota or None,
+                    delta_color="inverse" if tarjeta.alerta else "off",
+                    delta_arrow="off",
+                    border=True,
+                )
+
+
+def _lado(
+    titulo: str,
+    signo: str,
+    grupos: dict[str, list[Tarjeta]],
+    total: float,
+    en_cero: list[str],
+) -> list[tuple[str, float]]:
+    """
+    Dibuja un lado del balance: cada grupo con su subtotal y el total.
+
+    Devuelve el subtotal de cada grupo, para armar al final la cuenta que
+    lleva al patrimonio neto.
+    """
+    rotulo(titulo)
+    subtotales = []
+    for grupo, tarjetas in grupos.items():
+        if not tarjetas:
+            continue
+        subtotal = round(sum(t.monto for t in tarjetas), 2)
+        subtotales.append((grupo, subtotal))
+        st.markdown(f"**{grupo}** &nbsp;·&nbsp; {moneda_md(subtotal, decimales=2)}")
+        _tarjetas(tarjetas)
+    if not subtotales:
+        st.caption("Nada de este lado.")
+    if en_cero:
+        st.caption("En cero: " + ", ".join(en_cero) + ".")
+    st.markdown(
+        f'<div style="text-align:right;font-size:1.05rem">'
+        f"<b>{signo} {html.escape(titulo.split(' · ')[0])}: "
+        f"{html.escape(moneda(total, decimales=2))}</b></div>",
+        unsafe_allow_html=True,
+    )
+    return subtotales
+
+
 # ── La fecha del balance ─────────────────────────────────
 #
 # Por defecto hoy. Elegir otra responde «¿cómo estaba en ese momento?»,
@@ -74,24 +176,54 @@ saldos = servicios.patrimonio.saldos(fecha_balance)
 resumen = servicios.patrimonio.resumen(fecha_balance)
 adeudo = resumen["por_pagar"]
 
-with st.container(horizontal=True):
-    st.metric("Activos", moneda(resumen["activos"]), border=True)
+liquidos = servicios.patrimonio.activos_liquidos(fecha_balance)
+
+# La ecuación del estado de situación financiera, de izquierda a derecha:
+# lo que tienes, menos lo que debes, es lo que vales.
+ecuacion = st.columns([4, 1, 4, 1, 4], vertical_alignment="center")
+with ecuacion[0]:
     st.metric(
-        "Pasivos",
-        moneda(resumen["pasivos"]),
-        delta=f"incluye {moneda(adeudo)} por pagar" if adeudo else None,
+        "Activos · lo que tienes",
+        moneda(resumen["activos"], decimales=2),
+        delta=f"{moneda(liquidos)} disponibles de inmediato",
         delta_color="off",
+        delta_arrow="off",
         border=True,
         help=(
-            "Deuda de tarjetas y préstamos, más lo gastado que a esa fecha "
-            "no se había pagado desde ninguna cuenta."
+            "Las cuentas con saldo a favor y los bienes. «Disponible»: "
+            "efectivo, débito y ahorro que no esté restringido."
         ),
     )
-    st.metric("Patrimonio neto", moneda(resumen["patrimonio_neto"]), border=True)
+with ecuacion[1]:
+    st.markdown(SIGNO.format("−"), unsafe_allow_html=True)
+with ecuacion[2]:
     st.metric(
-        "Activos líquidos",
-        moneda(servicios.patrimonio.activos_liquidos(fecha_balance)),
-        help="Efectivo, débito y ahorro: el colchón disponible de inmediato.",
+        "Pasivos · lo que debes",
+        moneda(resumen["pasivos"], decimales=2),
+        delta=(
+            f"incluye {moneda(adeudo)} de gastos sin pagar"
+            if adeudo
+            else f"en {int((saldos['saldo'] < -0.005).sum())} cuentas"
+            if not saldos.empty
+            else None
+        ),
+        delta_color="off",
+        delta_arrow="off",
+        border=True,
+        help=(
+            "Tarjetas y préstamos, otras deudas, y lo gastado que a esa fecha "
+            "no había salido de ninguna cuenta."
+        ),
+    )
+with ecuacion[3]:
+    st.markdown(SIGNO.format("="), unsafe_allow_html=True)
+with ecuacion[4]:
+    st.metric(
+        "Patrimonio neto · lo que vales",
+        moneda(resumen["patrimonio_neto"], decimales=2),
+        delta="activos − pasivos",
+        delta_color="off",
+        delta_arrow="off",
         border=True,
     )
 
@@ -144,8 +276,138 @@ with cuentas_tab:
     if saldos.empty:
         st.info("Aún no hay cuentas. Da de alta las tuyas en **Catálogos**.")
     else:
-        with st.container(border=True):
-            st.subheader(f"Saldos al {fecha_balance:%d/%m/%Y}")
+        es_hoy = fecha_balance == date.today()
+        exigibles = (
+            servicios.patrimonio.exigibles().set_index("cuenta_id")
+            if es_hoy
+            else pd.DataFrame()
+        )
+        posiciones = servicios.patrimonio.balance()
+
+        def _nota_activo(fila) -> tuple[str, bool]:
+            """Lo que hay que saber de una cuenta a favor o en negativo."""
+            if fila.saldo < 0:
+                return "en negativo: falta registrar de dónde llegó", True
+            partes = [str(fila.institucion)] if fila.institucion else []
+            if fila.restringida:
+                partes.append("restringida, no disponible")
+            if not fila.verificado:
+                partes.append("sin verificar")
+            return " · ".join(partes), False
+
+        def _nota_deuda(fila) -> tuple[str, bool]:
+            """De una deuda, lo que ya toca pagar y para cuándo."""
+            partes, alerta = [], False
+            if int(fila.cuenta_id) in exigibles.index:
+                deuda = exigibles.loc[int(fila.cuenta_id)]
+                if float(deuda["pendiente"]) > 0:
+                    vencida = str(deuda["estado"]) == str(EstadoPago.VENCIDO)
+                    limite = deuda["fecha_limite"]
+                    cuando = (
+                        f" antes del {pd.Timestamp(limite):%d/%m}"
+                        if pd.notna(limite)
+                        else ""
+                    )
+                    partes.append(
+                        f"{'vencido' if vencida else 'pagar'} "
+                        f"{moneda(float(deuda['pendiente']))}{cuando}"
+                    )
+                    alerta = vencida
+                elif str(deuda["estado"]):
+                    partes.append("al corriente")
+            if not fila.verificado:
+                partes.append("sin verificar")
+            return " · ".join(partes) or str(fila.institucion or ""), alerta
+
+        activos = {g: [] for g in dict.fromkeys(GRUPOS_ACTIVO.values())}
+        activos[BIENES] = []
+        pasivos = {g: [] for g in dict.fromkeys(GRUPOS_PASIVO.values())}
+        pasivos[EN_NEGATIVO] = []
+        pasivos[OTRAS_DEUDAS] = []
+        pasivos[SIN_PAGAR] = []
+        cero_activo, cero_pasivo = [], []
+
+        for fila in saldos.sort_values("saldo_visto", ascending=False).itertuples():
+            if abs(fila.saldo) < 0.005:
+                (cero_pasivo if fila.lado == "Pasivo" else cero_activo).append(
+                    str(fila.cuenta)
+                )
+            elif fila.saldo > 0:
+                nota, alerta = _nota_activo(fila)
+                activos[GRUPOS_ACTIVO.get(str(fila.tipo), "Otras cuentas")].append(
+                    Tarjeta(str(fila.cuenta), float(fila.saldo), nota, alerta)
+                )
+            elif fila.lado == "Pasivo":
+                nota, alerta = _nota_deuda(fila)
+                pasivos[GRUPOS_PASIVO.get(str(fila.tipo), OTRAS_DEUDAS)].append(
+                    Tarjeta(str(fila.cuenta), -float(fila.saldo), nota, alerta)
+                )
+            else:
+                nota, alerta = _nota_activo(fila)
+                pasivos[EN_NEGATIVO].append(
+                    Tarjeta(str(fila.cuenta), -float(fila.saldo), nota, alerta)
+                )
+
+        for posicion in posiciones.itertuples():
+            tarjeta = Tarjeta(
+                str(posicion.nombre),
+                float(posicion.saldo),
+                " · ".join(
+                    str(p) for p in (posicion.subtipo, posicion.institucion) if p
+                ),
+            )
+            if str(posicion.tipo) == str(TipoPatrimonio.ACTIVO):
+                activos[BIENES].append(tarjeta)
+            else:
+                pasivos[OTRAS_DEUDAS].append(tarjeta)
+
+        if adeudo:
+            pasivos[SIN_PAGAR].append(
+                Tarjeta(
+                    "Gastos sin pagar",
+                    float(adeudo),
+                    "ya gastado y sin salir de ninguna cuenta · ver «Por pagar»",
+                )
+            )
+
+        suma_activos = _lado(
+            "Activos · lo que tienes",
+            "=",
+            activos,
+            resumen["activos"],
+            cero_activo,
+        )
+        suma_pasivos = _lado(
+            "Pasivos · lo que debes",
+            "=",
+            pasivos,
+            resumen["pasivos"],
+            cero_pasivo,
+        )
+
+        # La cuenta completa, renglón por renglón, hasta el patrimonio neto.
+        rotulo("Cómo se llega al patrimonio neto")
+        renglones = (
+            [(f"+ {grupo}", monto) for grupo, monto in suma_activos]
+            + [("**= Activos**", resumen["activos"])]
+            + [(f"− {grupo}", monto) for grupo, monto in suma_pasivos]
+            + [("**= Pasivos**", resumen["pasivos"])]
+        )
+        st.markdown(
+            "| | |\n|---|---:|\n"
+            + "".join(
+                f"| {concepto} | {moneda_md(valor, decimales=2)} |\n"
+                for concepto, valor in renglones
+            )
+            + "| **Activos − Pasivos = Patrimonio neto** | "
+            + f"**{moneda_md(resumen['patrimonio_neto'], decimales=2)}** |"
+        )
+
+        with st.expander("Cómo se dedujo cada saldo", icon=":material/account_tree:"):
+            st.caption(
+                "Cada saldo sale de los movimientos a partir de su último "
+                "saldo verificado. «Sin verificar» se suma desde cero."
+            )
             st.dataframe(
                 saldos,
                 hide_index=True,
@@ -154,6 +416,7 @@ with cuentas_tab:
                     "saldo": None,
                     "liquidez": None,
                     "ancla_saldo": None,
+                    "restringida": None,
                     "cuenta": st.column_config.TextColumn("Cuenta", pinned=True),
                     "tipo": st.column_config.TextColumn("Tipo"),
                     "institucion": st.column_config.TextColumn("Institución"),
@@ -177,30 +440,6 @@ with cuentas_tab:
                     ),
                 },
             )
-
-        por_tipo = (
-            saldos.groupby("tipo", as_index=False)["saldo"]
-            .sum()
-            .rename(columns={"saldo": "saldo_libro"})
-        )
-        activos_por_tipo = por_tipo[por_tipo["saldo_libro"] > 0].rename(
-            columns={"saldo_libro": "saldo"}
-        )
-        if not activos_por_tipo.empty:
-            with st.container(border=True):
-                st.subheader("Composición de los activos")
-                st.altair_chart(
-                    grafico_barras(
-                        activos_por_tipo,
-                        dimension="tipo",
-                        medida="saldo",
-                        titulo_dimension="Tipo de cuenta",
-                        titulo_medida="Saldo",
-                    )
-                )
-                tabla_equivalente(
-                    activos_por_tipo.rename(columns={"tipo": "Tipo", "saldo": "Saldo"})
-                )
 
 
 # ═══════════════════════════════════════════════════════════

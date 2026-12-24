@@ -73,6 +73,155 @@ def _desglose(clave: str, etiqueta: str):
     )
 
 
+def _tabla_del_plan(plan_mes: MesDelPlan) -> None:
+    """Cada cosa del mes del plan: cuánto es, cuánto se paga, cuánto se pospone."""
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "concepto": r.obligacion.concepto,
+                    "monto": r.obligacion.monto,
+                    "pagas": round(r.pagado + r.falta, 2),
+                    "pospones": r.pospuesto,
+                }
+                for r in plan_mes.resoluciones
+            ],
+            columns=["concepto", "monto", "pagas", "pospones"],
+        ),
+        hide_index=True,
+        column_config={
+            "concepto": st.column_config.TextColumn("Concepto", width="medium"),
+            "monto": st.column_config.NumberColumn("Monto", format="$%.2f"),
+            "pagas": st.column_config.NumberColumn("Vas a pagar", format="$%.2f"),
+            "pospones": st.column_config.NumberColumn("Pospones", format="$%.2f"),
+        },
+    )
+
+
+def _tabla_de_montos(filas: list[tuple[str, float]], total: str, suma: float) -> None:
+    """Una tabla concepto–monto en markdown, con su renglón de total."""
+    st.markdown(
+        "| | |\n|---|---:|\n"
+        + "".join(
+            f"| {concepto} | {moneda_md(valor, decimales=2)} |\n"
+            for concepto, valor in filas
+        )
+        + f"| **{total}** | **{moneda_md(suma, decimales=2)}** |"
+    )
+
+
+def cifras_planeadas(plan_mes: MesDelPlan, clave: str = "plan") -> None:
+    """
+    Dibuja las cuatro cifras de un mes que no es el de hoy, como se planeó.
+
+    Con qué se empieza el mes, qué entra, qué se paga y qué queda, según
+    el plan: nada de eso ha pasado todavía. Son las mismas cuatro
+    tarjetas que las del mes de hoy, para que se lean igual.
+    """
+    servicios = obtener_servicios()
+    nombre = nombre_mes(plan_mes.mes)
+    anterior = nombre_mes(
+        date(
+            plan_mes.mes.year - (plan_mes.mes.month == 1),
+            (plan_mes.mes.month - 2) % 12 + 1,
+            1,
+        )
+    )
+    st.caption(
+        f"Viendo **{nombre}** como lo planeaste. Vuelve al mes de hoy en la "
+        "lista para ver tus cifras reales."
+    )
+    tarjetas = st.columns(4)
+
+    with tarjetas[0], st.container(border=True):
+        st.metric(
+            f"Entra en {MESES_ES[plan_mes.mes.month - 1]}",
+            moneda(plan_mes.ingresos),
+            delta="planeado",
+            delta_color="off",
+            delta_arrow="off",
+            height=ALTO_CIFRA,
+        )
+        with _desglose(clave, "ingreso"):
+            st.markdown(f"**Lo que entra en {nombre}**")
+            entradas = servicios.pagos.entradas_planeadas(plan_mes.mes)
+            if entradas and abs(sum(m for _, m in entradas) - plan_mes.ingresos) < 0.01:
+                _tabla_de_montos(entradas, "= Entra", plan_mes.ingresos)
+            else:
+                st.markdown(f"**{moneda_md(plan_mes.ingresos, decimales=2)}**")
+            st.caption(
+                "La nómina por lo esperado en **Fijos y deudas**, más lo que "
+                "simulaste: ingresos, retiros del fondo y su liquidación."
+            )
+
+    with tarjetas[1], st.container(border=True):
+        st.metric(
+            f"Empiezas {MESES_ES[plan_mes.mes.month - 1]} con",
+            moneda(plan_mes.efectivo_inicial),
+            delta=f"lo que deja {anterior}",
+            delta_color="off",
+            delta_arrow="off",
+            height=ALTO_CIFRA,
+        )
+        with _desglose(clave, "disponible"):
+            st.markdown(f"**Con qué empiezas {nombre}**")
+            st.caption(
+                f"Lo que, según el plan, te queda al terminar {anterior}: tu "
+                "dinero de hoy, más lo que entra, menos lo que pagas cada mes "
+                "hasta entonces. No cuenta lo que está en el fondo de ahorro."
+            )
+
+    with tarjetas[2], st.container(border=True):
+        st.metric(
+            "Por pagar",
+            moneda(plan_mes.a_pagar),
+            delta=(
+                f"con tu plan · pospones {moneda(plan_mes.pospuesto)}"
+                if plan_mes.pospuesto
+                else "con tu plan"
+            ),
+            delta_color="off",
+            delta_arrow="off",
+            height=ALTO_CIFRA,
+        )
+        with _desglose(clave, "por_pagar"):
+            st.markdown(f"**Lo que toca en {nombre}**")
+            _tabla_del_plan(plan_mes)
+            st.caption(
+                f"Vas a pagar **{moneda_md(plan_mes.a_pagar, decimales=2)}** y "
+                f"pospones {moneda_md(plan_mes.pospuesto, decimales=2)}. Se "
+                "cambia en la lista de abajo."
+            )
+
+    with tarjetas[3], st.container(border=True):
+        st.metric(
+            "Queda después de pagar",
+            moneda(plan_mes.balance),
+            delta="con tu plan · "
+            + ("no alcanza" if plan_mes.balance < 0 else "alcanza"),
+            delta_color="normal" if plan_mes.balance >= 0 else "inverse",
+            delta_arrow="off",
+            height=ALTO_CIFRA,
+        )
+        with _desglose(clave, "queda"):
+            _tabla_de_montos(
+                [
+                    (f"Empiezas {nombre} con", plan_mes.efectivo_inicial),
+                    ("+ Entra", plan_mes.ingresos),
+                    ("− Vas a pagar", plan_mes.a_pagar),
+                ],
+                "= Queda",
+                plan_mes.balance,
+            )
+
+    if plan_mes.balance < 0:
+        st.warning(
+            f"Con tu plan te faltan {moneda_md(-plan_mes.balance)} en {nombre}: "
+            "quedan como deuda nueva para el mes siguiente.",
+            icon=":material/account_balance_wallet:",
+        )
+
+
 def cifras_del_mes(
     mes: date, clave: str = "pagos", plan_mes: MesDelPlan | None = None
 ) -> tuple[ResumenPagos, pd.DataFrame]:
@@ -239,33 +388,7 @@ def cifras_del_mes(
         with _desglose(clave, "por_pagar"):
             if plan_mes is not None:
                 st.markdown("**Con tu plan**")
-                st.dataframe(
-                    pd.DataFrame(
-                        [
-                            {
-                                "concepto": r.obligacion.concepto,
-                                "monto": r.obligacion.monto,
-                                "pagas": round(r.pagado + r.falta, 2),
-                                "pospones": r.pospuesto,
-                            }
-                            for r in plan_mes.resoluciones
-                        ],
-                        columns=["concepto", "monto", "pagas", "pospones"],
-                    ),
-                    hide_index=True,
-                    column_config={
-                        "concepto": st.column_config.TextColumn(
-                            "Concepto", width="medium"
-                        ),
-                        "monto": st.column_config.NumberColumn("Monto", format="$%.2f"),
-                        "pagas": st.column_config.NumberColumn(
-                            "Vas a pagar", format="$%.2f"
-                        ),
-                        "pospones": st.column_config.NumberColumn(
-                            "Pospones", format="$%.2f"
-                        ),
-                    },
-                )
+                _tabla_del_plan(plan_mes)
                 st.caption(
                     f"Vas a pagar **{moneda_md(plan_mes.a_pagar, decimales=2)}** y "
                     f"pospones {moneda_md(plan_mes.pospuesto, decimales=2)}. Se "

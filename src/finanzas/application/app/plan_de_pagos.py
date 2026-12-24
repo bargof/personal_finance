@@ -867,6 +867,48 @@ def anio_elegido(hoy: date, desde: date) -> int:
     return hoy.year
 
 
+def _clave_mes(vista: VistaDelPlan, anio: int) -> str:
+    """La clave del selector de mes de un año del plan."""
+    return f"plan_mes_{vista.desde:%Y-%m-%d}_{anio}"
+
+
+def _meses_del_anio(
+    vista: VistaDelPlan, hoy: date, anio: int
+) -> tuple[list[MesDelPlan], list[str], str]:
+    """
+    Los meses del año elegido, sus nombres y cuál se abre.
+
+    Con lo planeado arranca en el mes anterior; se abre en el de hoy, o
+    en enero si el año es otro. Un año sin meses por planear muestra el
+    último del plan.
+    """
+    del_anio = [m for m in vista.meses if m.mes.year == anio] or vista.meses[-1:]
+    nombres = [MESES_ES[m.mes.month - 1] for m in del_anio]
+    actual = date(hoy.year, hoy.month, 1)
+    defecto = next(
+        (n for n, m in zip(nombres, del_anio, strict=True) if m.mes == actual),
+        nombres[0],
+    )
+    return del_anio, nombres, defecto
+
+
+def mes_elegido(vista: VistaDelPlan, hoy: date, anio: int) -> MesDelPlan | None:
+    """
+    El mes que está abierto en la lista del plan.
+
+    La página lo lee antes de dibujar las cifras de arriba, para que
+    sigan al mes que se está planeando. Al salir de la página el selector
+    se olvida, y al volver se abre otra vez el mes de hoy.
+    """
+    if not vista.meses:
+        return None
+    del_anio, nombres, defecto = _meses_del_anio(vista, hoy, anio)
+    elegido = st.session_state.get(_clave_mes(vista, anio)) or defecto
+    if elegido not in nombres:
+        elegido = defecto
+    return del_anio[nombres.index(elegido)]
+
+
 def dibujar_plan(vista: VistaDelPlan, hoy: date, anio: int) -> None:
     """
     El plan del año: la lista de cada mes para ir tachando y cómo termina.
@@ -898,23 +940,15 @@ def dibujar_plan(vista: VistaDelPlan, hoy: date, anio: int) -> None:
     pestana_lista, pestana_anio = st.tabs(["Lista del mes", f"Cómo termina {anio}"])
 
     with pestana_lista:
-        # Los meses del año elegido. Con lo planeado arranca en el mes
-        # anterior; se abre en el de hoy, o en enero si el año es otro.
-        del_anio = [m for m in plan if m.mes.year == anio]
-        if not del_anio:
+        if not any(m.mes.year == anio for m in plan):
             st.info(f"{anio} ya no tiene meses por planear.", icon=":material/info:")
-            del_anio = plan[-1:]
-        nombres = [MESES_ES[m.mes.month - 1] for m in del_anio]
-        defecto = next(
-            (n for n, m in zip(nombres, del_anio, strict=True) if m.mes == actual),
-            nombres[0],
-        )
+        del_anio, nombres, defecto = _meses_del_anio(vista, hoy, anio)
         elegido_nombre = (
             st.segmented_control(
                 "Mes",
                 nombres,
                 default=defecto,
-                key=f"plan_mes_{vista.desde:%Y-%m-%d}_{anio}",
+                key=_clave_mes(vista, anio),
                 label_visibility="collapsed",
             )
             or defecto
@@ -935,25 +969,9 @@ def dibujar_plan(vista: VistaDelPlan, hoy: date, anio: int) -> None:
                 icon=":material/history:",
             )
 
-        # Con qué se cuenta ese mes. En el de hoy lo dicen las cifras de
-        # arriba; en otro, se dice aquí, en una línea.
-        if not en_curso:
-            alcanza = del_mes.balance >= 0
-            st.caption(
-                f"Tienes {moneda_md(del_mes.disponible)} para pagar y vas a pagar "
-                f"{moneda_md(del_mes.a_pagar)}: "
-                + (
-                    f"te quedan {moneda_md(del_mes.balance)}."
-                    if alcanza
-                    else f"te faltan {moneda_md(-del_mes.balance)}."
-                )
-                + (
-                    f" Pospones {moneda_md(del_mes.pospuesto)} a {siguiente}."
-                    if del_mes.pospuesto
-                    else ""
-                )
-            )
-        elif del_mes.pospuesto:
+        # Con qué se cuenta ese mes lo dicen las cifras de arriba, que
+        # siguen al mes abierto; aquí sólo lo que pasa al siguiente.
+        if del_mes.pospuesto:
             st.caption(
                 f"Pospones {moneda_md(del_mes.pospuesto)} a {siguiente}"
                 + (

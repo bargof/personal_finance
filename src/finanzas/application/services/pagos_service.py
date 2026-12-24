@@ -69,9 +69,10 @@ TOLERANCIA_MONTO = 0.20
 DIA_LIMITE_RETIRO = 22
 DIA_ABONO_RETIRO = 30
 
-#: En diciembre el fondo de ahorro entrega lo que no se retiró en el año.
+#: En diciembre el fondo de ahorro entrega lo que no se retiró en el año,
+#: el día 7, junto con la aportación de ese mes.
 MES_LIQUIDACION_FONDO = 12
-DIA_LIQUIDACION_FONDO = 30
+DIA_LIQUIDACION_FONDO = 7
 
 #: Los dos tipos de lo que sólo existe en la simulación.
 SIMULADO_INGRESO = "ingreso"
@@ -638,8 +639,18 @@ class PagosService:
         # Primero contra lo confirmado; lo que quede sin llegar, contra lo
         # registrado como pendiente, para no contar dos veces la nómina que
         # alguien ya apuntó como proyección.
+        # Cada vez, primero cerca de su día; lo que no aparezca ahí, en
+        # cualquier día del mes: cuando depositan antes (en diciembre, la
+        # segunda quincena llega a media quincena) ya entró y no se espera
+        # otra vez. Cerca de su día va primero para que una quincena no se
+        # lleve la de la otra.
         usados: set[int] = set()
-        for llego in (True, False):
+        for llego, ventana in (
+            (True, VENTANA_INGRESO_DIAS),
+            (True, None),
+            (False, VENTANA_INGRESO_DIAS),
+            (False, None),
+        ):
             for fila in filas:
                 if "movimiento_id" in fila:
                     continue
@@ -648,7 +659,9 @@ class PagosService:
                     & ~registrados.index.isin(usados)
                     & (registrados["llego"] == llego)
                 ]
-                indice = _buscar_ingreso(fila["_fijo"], fila["fecha"], elegibles)
+                indice = _buscar_ingreso(
+                    fila["_fijo"], fila["fecha"], elegibles, ventana
+                )
                 if indice is None:
                     continue
                 usados.add(indice)
@@ -1172,7 +1185,11 @@ class PagosService:
         for fila in self.simulados().itertuples():
             if fila.tipo != tipo or (fila.mes is not None and fila.mes != inicio):
                 continue
-            fecha = _dia_del_mes(inicio, int(fila.dia))
+            dia = int(fila.dia)
+            if tipo == SIMULADO_APORTACION and inicio.month == MES_LIQUIDACION_FONDO:
+                # La aportación de diciembre llega con la liquidación.
+                dia = min(dia, DIA_LIQUIDACION_FONDO)
+            fecha = _dia_del_mes(inicio, dia)
             if fecha <= hoy:
                 continue
             resultado.append(
@@ -1235,13 +1252,13 @@ class PagosService:
 
         fechas = pd.to_datetime(reales["fecha"])
         usados: set[int] = set()
-        quedan = []
-        for simulado in simulados:
+
+        def cumplidor(simulado: dict[str, object], ventana: int | None) -> int | None:
+            """El movimiento que cumple un simulado, buscado a `ventana` días."""
             objetivo = pd.Timestamp(simulado["fecha"])
-            cerca = reales[
-                ((fechas - objetivo).dt.days.abs() <= VENTANA_INGRESO_DIAS)
-                & ~reales["id"].isin(usados)
-            ]
+            cerca = reales[~reales["id"].isin(usados)]
+            if ventana is not None:
+                cerca = cerca[(fechas - objetivo).dt.days.abs() <= ventana]
             if tipo == SIMULADO_APORTACION and simulado["cuenta_id"] is not None:
                 fondo = int(simulado["cuenta_id"])
                 cerca = cerca[
@@ -1263,11 +1280,24 @@ class PagosService:
             )
             cumple = cerca[parecido | lo_nombra]
             if cumple.empty:
-                quedan.append(simulado)
-                continue
+                return None
             distancia = (pd.to_datetime(cumple["fecha"]) - objetivo).abs()
-            usados.add(int(cumple.loc[distancia.idxmin(), "id"]))
-        return quedan
+            return int(cumple.loc[distancia.idxmin(), "id"])
+
+        # Primero cerca de su día; lo que no, en cualquier día del mes:
+        # cuando depositan antes (en diciembre la aportación llega a
+        # principios de mes) ya pasó y no se simula otra vez.
+        pendientes = list(simulados)
+        for ventana in (VENTANA_INGRESO_DIAS, None):
+            quedan = []
+            for simulado in pendientes:
+                encontrado = cumplidor(simulado, ventana)
+                if encontrado is None:
+                    quedan.append(simulado)
+                else:
+                    usados.add(encontrado)
+            pendientes = quedan
+        return pendientes
 
     def _ingreso_simulado(self, mes: date, hoy: date) -> float:
         """Lo que se simula que entra en un mes, para pagar."""
@@ -1453,6 +1483,37 @@ class PagosService:
         return pd.DataFrame(
             filas, columns=["mes", "accion", "concepto", "monto", "detalle"]
         )
+
+    def entradas_planeadas(
+        self, mes: date, hoy: date | None = None
+    ) -> list[tuple[str, float]]:
+        """
+        Lo que el plan supone que entra en un mes futuro, renglón por renglón.
+
+        Son los mismos rubros con que el plan arma ese mes: cada ingreso
+        fijo por lo esperado, los ingresos simulados, los retiros del
+        fondo y su liquidación en diciembre. Suman lo que el plan dice que
+        entra.
+        """
+        hoy = hoy or date.today()
+        inicio = date(mes.year, mes.month, 1)
+        filas: list[tuple[str, float]] = [
+            (str(fijo.concepto), float(fijo.monto))
+            for fijo in self._ingresos_fijos.listar(solo_activos=True).itertuples()
+        ]
+        filas += [
+            (f"{s['concepto']} (simulado)", float(s["monto"]))
+            for s in self.simulados_del_mes(inicio, SIMULADO_INGRESO, hoy)
+        ]
+        filas += [
+            (f"Retiro de {cuenta} (simulado)", monto)
+            for cuenta, monto in self._retiros_del_mes(inicio, hoy)
+        ]
+        filas += [
+            (f"Liquidación de {cuenta} (simulado)", monto)
+            for cuenta, monto in self.liquidaciones_del_mes(inicio, hoy)
+        ]
+        return [(c, round(m, 2)) for c, m in filas if m]
 
     def _retiros_del_mes(
         self, mes: date, hoy: date | None = None
@@ -2204,7 +2265,12 @@ def _estado_ingreso(fecha: date, hoy: date) -> EstadoIngreso:
     return EstadoIngreso.ATRASADO if fecha < hoy else EstadoIngreso.POR_RECIBIR
 
 
-def _buscar_ingreso(fijo, fecha: date, registrados: pd.DataFrame) -> int | None:
+def _buscar_ingreso(
+    fijo,
+    fecha: date,
+    registrados: pd.DataFrame,
+    ventana: int | None = VENTANA_INGRESO_DIAS,
+) -> int | None:
     """
     Busca, entre lo registrado, el movimiento que trae un ingreso fijo.
 
@@ -2212,14 +2278,19 @@ def _buscar_ingreso(fijo, fecha: date, registrados: pd.DataFrame) -> int | None:
     banco lo contienen; sin él, por su categoría. Si el ingreso fijo
     tiene cuenta, además tiene que haber entrado ahí. El monto no se
     exige: una nómina cambia de una quincena a otra. De los que cumplen,
-    el más cercano a su día.
+    el más cercano a su día. `ventana` son los días alrededor de su día
+    en que se busca; None, cualquiera de los registrados.
     """
     if registrados.empty:
         return None
 
     objetivo = pd.Timestamp(fecha)
     fechas = pd.to_datetime(registrados["fecha"])
-    cerca = registrados[(fechas - objetivo).dt.days.abs() <= VENTANA_INGRESO_DIAS]
+    cerca = (
+        registrados
+        if ventana is None
+        else registrados[(fechas - objetivo).dt.days.abs() <= ventana]
+    )
     if pd.notna(fijo.cuenta_id):
         cerca = cerca[cerca["cuenta_id"] == int(fijo.cuenta_id)]
 

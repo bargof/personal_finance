@@ -692,7 +692,7 @@ def test_en_diciembre_el_fondo_entrega_lo_que_no_se_retiro(pagos, fondo):
     esperado = round(10_000.0 + 3 * 2_491.58 - 3_000.0, 2)
     assert liquidacion == [("Fondo", esperado)]
     assert plan[-1].ingresos == pytest.approx(esperado)
-    assert evento["fecha"].tolist() == [date(2026, 12, 30)]
+    assert evento["fecha"].tolist() == [date(2026, 12, 7)]
     assert flujo["saldo"].iloc[-1] == pytest.approx(plan[-1].queda, abs=0.05)
     assert pagos.fondo_restante(hoy=hoy) == 0.0
 
@@ -1188,6 +1188,29 @@ def test_el_aguinaldo_registrado_reemplaza_al_simulado(db_path, pagos, ids_catal
 
     assert [s["monto"] for s in antes] == [7_300.0]
     assert pagos.simulados_del_mes(date(2026, 12, 1), "ingreso", hoy) == []
+
+
+def test_la_aportacion_adelantada_no_se_simula_otra_vez(db_path, pagos, fondo):
+    # En diciembre la aportación del 30 llega el 7, lejos de su día.
+    hoy, diciembre = date(2026, 12, 23), date(2026, 12, 1)
+    pagos.crear_simulado("aportacion", "Aportación", 2_491.58, 30, cuenta_id=fondo)
+    sueldo = CatalogosRepository(db_path).mapa_nombre_id("categorias")["Sueldo"]
+
+    _movimientos(db_path).registrar(
+        fecha=date(2026, 12, 7),
+        tipo=TipoMovimiento.INGRESO,
+        monto=2_491.58,
+        categoria_id=sueldo,
+        cuenta_id=fondo,
+        descripcion="Aportación al fondo de ahorro",
+    )
+
+    assert pagos.simulados_del_mes(diciembre, "aportacion", hoy) == []
+    # El mes que sigue sí se simula.
+    assert [
+        s["monto"]
+        for s in pagos.simulados_del_mes(date(2027, 1, 1), "aportacion", hoy)
+    ] == [2_491.58]
 
 
 def test_un_ingreso_distinto_no_cumple_el_simulado(db_path, pagos, ids_catalogo):
