@@ -168,6 +168,7 @@ Capabilities*, conecta el iPhone y dale Run.
 **En contenedor.** `docker compose up -d --build` corre lo mismo; los
 detalles están en `compose.yaml`. Es una cosa o la otra: nunca el
 contenedor y `servir.sh` a la vez sobre la misma base.
+Para montarlo en la iMac, sigue `docs/servidor-imac.md`.
 
 Las pruebas de interfaz (`ios/FinanzasUITests`) escriben movimientos:
 apúntalas siempre a un servidor con una copia de la base.
