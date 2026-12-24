@@ -8,6 +8,7 @@ from finanzas.application.services.movimientos_service import MovimientosService
 from finanzas.application.services.pagos_service import (
     COMO_OTRO,
     COMO_RESTRINGIDA,
+    COMO_VALES,
     DEUDA_EXIGIBLE,
     GASTO_SIN_PAGAR,
     SALDO_TARJETA,
@@ -925,6 +926,30 @@ def test_una_cuenta_restringida_no_es_disponible(patrimonio, catalogos, ids_cata
     assert patrimonio.activos_liquidos(HOY) == 1_000.0
     assert detalle.loc["Fondo de ahorro", "monto"] == 0
     assert "Restringida" in detalle.loc["Fondo de ahorro", "nota"]
+
+
+def test_los_vales_van_aparte(
+    pagos, servicio, patrimonio, catalogos, ids_catalogo, nomina
+):
+    vales = catalogos.crear_cuenta("Despensa", "Vales")
+    patrimonio.verificar_saldo(ids_catalogo["cuenta"], date(2026, 10, 1), 1_000.0)
+    _ingreso(
+        servicio,
+        ids_catalogo,
+        date(2026, 10, 1),
+        1_149.0,
+        "Vales de despensa",
+        cuenta_id=vales,
+    )
+
+    resumen = pagos.resumen(OCTUBRE, HOY)
+
+    assert resumen.disponible == 1_000.0
+    assert resumen.ingresos == 7_360.0
+    assert pagos.ingresos(OCTUBRE, HOY)["cuenta_como"].tolist() == [COMO_VALES]
+    assert patrimonio.vales(HOY).to_dict("records") == [
+        {"concepto": "Despensa", "monto": 1_149.0}
+    ]
 
 
 def test_editar_una_cuenta_sin_decir_nada_no_quita_la_restriccion(catalogos):

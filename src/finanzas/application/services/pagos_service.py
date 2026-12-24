@@ -103,6 +103,7 @@ COMO_FIJO = "Ingreso fijo"
 COMO_OTRO = "Otro ingreso"
 COMO_PENDIENTE = "Por recibir"
 COMO_RESTRINGIDA = "No cuenta: cuenta restringida"
+COMO_VALES = "No cuenta: son vales"
 
 
 @dataclass(slots=True)
@@ -459,8 +460,8 @@ class PagosService:
     # El ingreso del mes arranca de los ingresos fijos —la nómina—, que
     # están aunque todavía no se registren; cuando llega el movimiento que
     # trae uno, manda su monto real. Lo demás que se registre se suma
-    # encima, salvo lo que entra a una cuenta restringida, que no se
-    # puede usar para pagar.
+    # encima, salvo lo que entra a una cuenta restringida o de vales, que
+    # no se puede usar para pagar.
 
     def ingresos_fijos(self, solo_activos: bool = False) -> pd.DataFrame:
         """Devuelve el catálogo de ingresos fijos."""
@@ -536,7 +537,7 @@ class PagosService:
 
         La columna `cuenta_como` lo dice: trae un ingreso fijo, es otro
         ingreso que se suma, falta por recibir, o no cuenta porque entró a
-        una cuenta restringida.
+        una cuenta restringida o de vales.
         """
         return self._ingresos_del_mes(mes, hoy or date.today())[1]
 
@@ -608,7 +609,8 @@ class PagosService:
             drop=True
         )
         restringidas = self._patrimonio.cuentas_restringidas()
-        registrados["restringida"] = registrados["cuenta_id"].isin(restringidas)
+        en_vales = registrados["cuenta_id"].isin(self._patrimonio.cuentas_de_vales())
+        registrados["aparte"] = registrados["cuenta_id"].isin(restringidas) | en_vales
         # Lo confirmado con fecha después de hoy todavía no llega: visto
         # desde un día anterior, la nómina de ese mes estaba por recibir.
         registrados["llego"] = (
@@ -616,7 +618,8 @@ class PagosService:
         ) & (pd.to_datetime(registrados["fecha"]).dt.date <= hoy)
         registrados["cuenta_como"] = COMO_OTRO
         registrados.loc[~registrados["llego"], "cuenta_como"] = COMO_PENDIENTE
-        registrados.loc[registrados["restringida"], "cuenta_como"] = COMO_RESTRINGIDA
+        registrados.loc[registrados["aparte"], "cuenta_como"] = COMO_RESTRINGIDA
+        registrados.loc[en_vales, "cuenta_como"] = COMO_VALES
         registrados["ingreso_fijo"] = ""
 
         filas = []
@@ -655,7 +658,7 @@ class PagosService:
                 if "movimiento_id" in fila:
                     continue
                 elegibles = registrados[
-                    ~registrados["restringida"]
+                    ~registrados["aparte"]
                     & ~registrados.index.isin(usados)
                     & (registrados["llego"] == llego)
                 ]
@@ -702,7 +705,7 @@ class PagosService:
 
         El ingreso del mes son los ingresos fijos —con su monto real si ya
         llegaron, el esperado si no— más lo demás que se registre. Lo que
-        entra a una cuenta restringida no cuenta.
+        entra a una cuenta restringida o de vales no cuenta.
         """
         hoy = hoy or date.today()
         resumen = ResumenPagos(disponible=self._patrimonio.activos_liquidos(hoy))

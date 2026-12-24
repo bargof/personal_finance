@@ -11,6 +11,7 @@ from finanzas.application.services.pagos_service import (
     COMO_OTRO,
     COMO_PENDIENTE,
     COMO_RESTRINGIDA,
+    COMO_VALES,
     PASADOS_PLAN,
     ResumenPagos,
 )
@@ -254,6 +255,7 @@ def cifras_del_mes(
     ingresos = servicios.pagos.ingresos(mes)
     ingresos_fijos = servicios.pagos.ingresos_fijos_del_mes(mes)
     liquidos = servicios.patrimonio.activos_liquidos_detalle()
+    vales = servicios.patrimonio.vales()
 
     tarjetas = st.columns(4)
 
@@ -320,12 +322,22 @@ def cifras_del_mes(
                     "usar para pagar hasta retirarlos."
                 )
 
+            en_vales = ingresos[ingresos["cuenta_como"] == COMO_VALES]
+            if not en_vales.empty:
+                st.markdown("**Aparte: vales, no cuentan**")
+                st.dataframe(
+                    en_vales, hide_index=True, column_config=COLUMNAS_MOVIMIENTO
+                )
+
     with tarjetas[1], st.container(border=True):
         con_saldo = int((liquidos["monto"] > 0).sum()) if not liquidos.empty else 0
+        en_cuentas = f"en {con_saldo} cuenta{'s' if con_saldo != 1 else ''}"
         st.metric(
             "Disponible hoy",
             moneda(resumen.disponible),
-            delta=f"en {con_saldo} cuenta{'s' if con_saldo != 1 else ''}",
+            delta=en_cuentas
+            if vales.empty
+            else f"aparte {moneda(vales['monto'].sum())} en vales",
             delta_color="off",
             delta_arrow="off",
             height=ALTO_CIFRA,
@@ -347,6 +359,20 @@ def cifras_del_mes(
                     },
                 )
                 st.caption(f"Suman **{moneda_md(resumen.disponible, decimales=2)}**.")
+            if not vales.empty:
+                st.markdown("**Aparte: vales**")
+                st.dataframe(
+                    vales,
+                    hide_index=True,
+                    column_config={
+                        "concepto": st.column_config.TextColumn("Cuenta"),
+                        "monto": st.column_config.NumberColumn("Saldo", format="$%.2f"),
+                    },
+                )
+                st.caption(
+                    "Son tuyos, pero no pagan tus cuentas: no se suman a lo "
+                    "disponible ni al plan."
+                )
 
     with tarjetas[2], st.container(border=True):
         vencido = (

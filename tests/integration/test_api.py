@@ -348,6 +348,23 @@ def test_pagar_la_tarjeta_es_un_traspaso(api: TestClient, ids: dict[str, int]) -
     assert cuentas["tienes"]["total"] == 7_000
 
 
+def test_los_vales_se_ven_aparte_de_lo_disponible(
+    api: TestClient, ids: dict[str, int]
+) -> None:
+    vales = obtener_servicios().catalogos.crear_cuenta("Despensa", "Vales")
+    for cuenta, saldo in ((ids["Cuenta principal"], 9_000), (vales, 700)):
+        api.post(
+            f"/api/cuentas/{cuenta}/saldo",
+            json={"fecha": HOY.isoformat(), "saldo": saldo},
+        )
+
+    cifras = {c["clave"]: c for c in api.get("/api/inicio").json()["cifras"]}
+    disponible = cifras["disponible"]
+    assert disponible["monto"] == 9_000
+    assert "aparte $700.00 en vales" in disponible["detalle"]
+    assert disponible["desglose"][-1]["renglones"][0]["concepto"] == "Despensa"
+
+
 # ── Fijos ────────────────────────────────────────────────
 
 

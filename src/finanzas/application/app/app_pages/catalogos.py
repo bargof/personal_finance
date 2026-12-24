@@ -211,7 +211,8 @@ with subcategorias_tab:
 #: Qué implica cada tipo, para elegirlo con conocimiento de causa.
 TIPOS_CUENTA = [str(valor) for valor in TipoCuenta]
 AYUDA_TIPO = (
-    "**Efectivo / Débito / Vales**: caja. "
+    "**Efectivo / Débito**: caja. "
+    "**Vales**: tuyos, pero aparte; no cuentan como disponible ni en el plan. "
     "**Ahorro / Inversión**: mover dinero aquí cuenta como ahorro; sacarlo, "
     "como retiro. El apartado de cada banco va aquí. "
     "**Crédito / Préstamo**: deuda; comprar con ella la sube y pagarla la "

@@ -287,6 +287,26 @@ class PatrimonioService:
         cuentas = self._repo.cuentas(solo_activas=False)
         return {int(i) for i in cuentas.loc[cuentas["restringida"] == 1, "id"]}
 
+    def cuentas_de_vales(self) -> set[int]:
+        """Ids de las cuentas de vales: sólo sirven para lo que aceptan."""
+        cuentas = self._repo.cuentas(solo_activas=False)
+        return {int(i) for i in cuentas.loc[cuentas["tipo"] == TipoCuenta.VALES, "id"]}
+
+    def vales(self, fecha: date | None = None) -> pd.DataFrame:
+        """
+        Devuelve lo que hay en vales, por cuenta, sin las que están en cero.
+
+        Es dinero propio y cuenta en el patrimonio, pero no paga la renta ni
+        una tarjeta: se enseña aparte de lo disponible y no entra al plan.
+        """
+        saldos = self.saldos(fecha)
+        filas = [
+            {"concepto": cuenta.cuenta, "monto": round(float(cuenta.saldo), 2)}
+            for cuenta in saldos.itertuples()
+            if cuenta.tipo == TipoCuenta.VALES and abs(cuenta.saldo) > 0.005
+        ]
+        return pd.DataFrame(filas, columns=["concepto", "monto"])
+
     def cuentas_sin_ancla(self) -> pd.DataFrame:
         """Devuelve las cuentas activas cuyo saldo se suma desde cero."""
         return self._repo.cuentas_sin_ancla()

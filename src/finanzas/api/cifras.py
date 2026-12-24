@@ -10,6 +10,7 @@ from finanzas.api.servicios import Servicios
 from finanzas.application.services.pagos_service import (
     COMO_OTRO,
     COMO_PENDIENTE,
+    COMO_VALES,
     PASADOS_PLAN,
 )
 from finanzas.domain.enums import EstadoPago
@@ -179,6 +180,7 @@ def cifras_del_mes(
     ingresos = pagos.ingresos(mes, hoy)
     fijos = pagos.ingresos_fijos_del_mes(mes, hoy)
     liquidos = servicios.patrimonio.activos_liquidos_detalle()
+    vales = servicios.patrimonio.vales()
 
     queda = plan_mes.balance if plan_mes else resumen.queda
     por_pagar = plan_mes.a_pagar if plan_mes else resumen.por_pagar
@@ -253,6 +255,7 @@ def cifras_del_mes(
         ),
         _seccion("Otros ingresos registrados", registrados(COMO_OTRO)),
         _seccion("Registrados como pendientes", registrados(COMO_PENDIENTE)),
+        _seccion("Aparte: vales, no cuentan", registrados(COMO_VALES)),
         _seccion(
             "En el mes",
             [
@@ -276,6 +279,17 @@ def cifras_del_mes(
             + [_renglon("= Disponible", resumen.disponible, total=True)],
         )
     ]
+    detalle_disponible = f"en {con_saldo} cuenta{'s' if con_saldo != 1 else ''}"
+    if not vales.empty:
+        detalle_disponible += f" · aparte {pesos(vales['monto'].sum())} en vales"
+        desglose_disponible.append(
+            _seccion(
+                "Aparte: vales",
+                [_renglon(f.concepto, f.monto) for f in vales.itertuples()],
+                "Son tuyos, pero no pagan tus cuentas: no se suman a lo disponible "
+                "ni al plan.",
+            )
+        )
     desglose_pagar = [
         _seccion(
             "Todo lo que toca pagar",
@@ -333,7 +347,7 @@ def cifras_del_mes(
             "disponible",
             "Disponible hoy",
             resumen.disponible,
-            f"en {con_saldo} cuenta{'s' if con_saldo != 1 else ''}",
+            detalle_disponible,
             desglose_disponible,
         ),
         _cifra(
