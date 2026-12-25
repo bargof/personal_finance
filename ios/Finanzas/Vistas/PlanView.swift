@@ -13,13 +13,15 @@ struct PlanView: View {
     @State private var verAnio = false
 
     enum HojaPlan: Identifiable {
-        case parte(RenglonPlan), traspaso(RenglonPlan), retiro(Fondo), gasto
+        case parte(RenglonPlan), traspaso(RenglonPlan), registro(RenglonPlan), retiro(Fondo), compra, cambiar(GastoPlaneado)
         var id: String {
             switch self {
             case .parte(let r): "parte\(r.id)"
             case .traspaso(let r): "traspaso\(r.id)"
+            case .registro(let r): "registro\(r.id)"
             case .retiro(let f): "retiro\(f.id)"
-            case .gasto: "gasto"
+            case .compra: "compra"
+            case .cambiar(let g): "cambiar\(g.id)"
             }
         }
     }
@@ -40,11 +42,14 @@ struct PlanView: View {
                 }
                 .padding(.horizontal, 16).padding(.bottom, 24)
             }
-            .background(Tema.fondo)
+            .fondoDeApp()
             .navigationTitle("El plan")
             .toolbar {
                 if let plan {
                     ToolbarItem(placement: .primaryAction) {
+                        Button("Planear una compra", systemImage: "cart.badge.plus") { hoja = .compra }
+                    }
+                    ToolbarItem(placement: .topBarLeading) {
                         Menu(String(anio)) {
                             Picker("Año", selection: $anio) { ForEach(plan.anios, id: \.self) { Text(String($0)) } }
                         }
@@ -62,12 +67,16 @@ struct PlanView: View {
             case .traspaso(let renglon): if let pedido = renglon.traspaso {
                 TraspasoHoja(concepto: renglon.concepto, pedido: pedido)
             }
+            case .registro(let renglon): if let pedido = renglon.registro, let mes = elegido?.mes {
+                RegistroHoja(concepto: renglon.concepto, pedido: pedido, mes: mes, alRegistrar: abrir) {
+                    try await decidir(renglon, "pagado")
+                }
+            }
             case .retiro(let fondo): RetiroHoja(fondo: fondo, mes: elegido?.nombre ?? "") { monto in
                 try await cambiar("PUT", "retiro", ["cuenta_id": fondo.cuentaId, "monto": monto])
             }
-            case .gasto: GastoPlaneadoHoja(mes: elegido?.nombre ?? "") { concepto, monto in
-                try await cambiar("POST", "gastos", ["concepto": concepto, "monto": monto])
-            }
+            case .compra: CompraHoja(fechaInicial: Fecha.de((elegido?.mes ?? "") + "-01") ?? .now, alGuardar: abrir)
+            case .cambiar(let gasto): CompraHoja(inicial: .cambiar(gasto), alGuardar: abrir)
             }
         }
     }
@@ -156,7 +165,10 @@ struct PlanView: View {
             }
             ForEach(mes.gastosPlaneados) { gasto in
                 HStack {
-                    FilaMonto(titulo: gasto.concepto, detalle: "Gasto planeado", monto: Formato.pesos(gasto.monto))
+                    Button { hoja = .cambiar(gasto) } label: {
+                        FilaMonto(titulo: gasto.concepto, detalle: gasto.detalle, monto: Formato.pesos(gasto.monto))
+                    }
+                    .buttonStyle(.plain).accessibilityHint("Cambia la fecha, la cuenta o el monto")
                     Button("Quitar \(gasto.concepto)", systemImage: "xmark.circle.fill") {
                         intentar("gasto\(gasto.id)") { try await cambiar("DELETE", "gastos/\(gasto.id)") }
                     }
@@ -165,18 +177,25 @@ struct PlanView: View {
                 }
                 Separador()
             }
-            Button("Planear un gasto", systemImage: "plus") { hoja = .gasto }.padding(.vertical, 9)
+            Button("Planear una compra", systemImage: "cart.badge.plus") { hoja = .compra }.padding(.vertical, 9)
         }
-        Text("Nada de esto se registra: es para ver cómo quedaría el mes.").font(.footnote).foregroundStyle(Tema.tenue)
+        Text("Nada de esto se registra hasta que marcas la compra en la lista.").font(.footnote).foregroundStyle(Tema.tenue)
     }
 
     // MARK: Cambios
+
+    /// Abre el mes al que fue a dar una compra, aunque sea de otro año.
+    private func abrir(_ destino: String) {
+        mes = destino
+        if let nuevo = Int(destino.prefix(4)), plan?.anios.contains(nuevo) == true { anio = nuevo }
+    }
 
     private func marcar(_ renglon: RenglonPlan) {
         switch renglon.accion {
         case "marcar": intentar(renglon.id) { try await decidir(renglon, "pagado") }
         case "desmarcar": intentar(renglon.id) { try await decidir(renglon, nil) }
         case "traspaso": hoja = .traspaso(renglon)
+        case "registrar": hoja = .registro(renglon)
         default: break
         }
     }
@@ -343,6 +362,91 @@ private struct TraspasoHoja: View {
     }
 }
 
+/// Marcar una compra o un gasto fijo: se registra con lo que se planeó.
+private struct RegistroHoja: View {
+    @Environment(Servidor.self) private var servidor
+    @Environment(\.dismiss) private var cerrar
+    let concepto: String
+    let pedido: RegistroPedido
+    let mes: String
+    /// A qué mes fue a dar, por si se compró en otro.
+    let alRegistrar: (String) -> Void
+    let soloMarcar: () async throws -> Void
+
+    @State private var cuentas: [CuentaDeCompra] = []
+    @State private var monto = ""
+    @State private var cuentaId: Int?
+    @State private var categoriaId: Int?
+    @State private var necesidad = "Esencial"
+    @State private var fecha = Date.now
+    @State private var fallo: String?
+    @State private var marcando = false
+    @State private var clave = UUID().uuidString
+
+    private var categorias: [Categoria] { (servidor.catalogos?.categorias ?? []).filter { $0.tipo == "Gasto" } }
+    private var valido: Bool {
+        cuentaId != nil && categoriaId != nil && (Formato.monto(de: monto) ?? 0) > 0 && !cuentas.isEmpty && !marcando
+    }
+
+    var body: some View {
+        Hoja(titulo: pedido.esCompra ? "Compra hecha" : "Pago hecho", boton: "Registrar", habilitado: valido) {
+            let dia = Fecha.texto(fecha)
+            let _: Plan = try await servidor.escribir("POST", "plan/\(mes)/registro", [
+                "clave": pedido.clave, "monto": Formato.monto(de: monto), "fecha": dia, "cuenta_id": cuentaId,
+                "categoria_id": categoriaId, "necesidad": necesidad,
+            ], clave: clave)
+            if pedido.esCompra { alRegistrar(String(dia.prefix(7))) }
+        } contenido: {
+            Section {
+                CampoMonto(titulo: "Cuánto fue", texto: $monto)
+                Picker("Con qué pagaste", selection: $cuentaId) {
+                    if cuentaId == nil { Text("Elige una").tag(Int?.none) }
+                    ForEach(cuentas) { Text($0.cuenta).tag(Optional($0.id)) }
+                }
+                DatePicker("Fecha", selection: $fecha, in: ...Date.now, displayedComponents: .date)
+            } header: { Text(concepto) }
+            Section {
+                Picker("Categoría", selection: $categoriaId) {
+                    if categoriaId == nil { Text("Elige una").tag(Int?.none) }
+                    ForEach(categorias) { Text($0.nombre).tag(Optional($0.id)) }
+                }
+                Picker("Necesidad", selection: $necesidad) {
+                    ForEach(["Esencial", "Deseo"], id: \.self) { Text($0) }
+                }
+                .pickerStyle(.segmented)
+            } footer: { Text(fallo ?? "Queda como gasto y la lista lo tacha sola. Etiquetas: \(pedido.etiquetas).") }
+            Section {
+                Button("Ya estaba registrado: sólo tachar") { tachar() }.disabled(marcando)
+            }
+        }
+        .task { await preparar() }
+        .presentationDetents([.large])
+    }
+
+    private func preparar() async {
+        guard cuentas.isEmpty else { return }
+        (monto, necesidad) = (Formato.editable(pedido.monto), pedido.necesidad)
+        do {
+            if servidor.catalogos == nil { try await servidor.refrescarCatalogos() }
+            let opciones: OpcionesDeCompra = try await servidor.pedir("plan/opciones")
+            cuentas = opciones.cuentas
+        } catch {
+            fallo = error.localizedDescription
+            return
+        }
+        cuentaId = cuentas.first { $0.id == pedido.cuentaId }?.id
+        categoriaId = categorias.first { $0.id == pedido.categoriaId }?.id
+    }
+
+    private func tachar() {
+        marcando = true
+        Task {
+            do { try await soloMarcar(); cerrar() } catch { fallo = error.localizedDescription }
+            marcando = false
+        }
+    }
+}
+
 private struct RetiroHoja: View {
     let fondo: Fondo
     let mes: String
@@ -358,25 +462,6 @@ private struct RetiroHoja: View {
             }
         }
         .onAppear { monto = fondo.retiro > 0 ? Formato.editable(fondo.retiro) : "" }
-        .presentationDetents([.medium])
-    }
-}
-
-private struct GastoPlaneadoHoja: View {
-    let mes: String
-    let guardar: (String, Double) async throws -> Void
-    @State private var concepto = ""
-    @State private var monto = ""
-
-    var body: some View {
-        Hoja(titulo: "Planear un gasto", boton: "Agregar", habilitado: !concepto.isEmpty && (Formato.monto(de: monto) ?? 0) > 0) {
-            try await guardar(concepto, Formato.monto(de: monto) ?? 0)
-        } contenido: {
-            Section {
-                TextField("Regalo, viaje…", text: $concepto)
-                CampoMonto(titulo: "Monto", texto: $monto)
-            } header: { Text(mes.capitalizandoInicial) } footer: { Text("No se registra: sólo se ve en el plan.") }
-        }
         .presentationDetents([.medium])
     }
 }

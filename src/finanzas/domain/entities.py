@@ -511,6 +511,8 @@ class Deseo:
     enlace: str = ""
     notas: str = ""
     comprado_en: date | None = None
+    #: Para qué proyecto es; vacío, es un deseo suelto.
+    proyecto: str = ""
 
     @property
     def comprado(self) -> bool:

@@ -30,6 +30,7 @@ PAGINAS = (
     "app_pages/metas.py",
     "app_pages/proyectos.py",
     "app_pages/deseos.py",
+    "app_pages/super.py",
     "app_pages/patrimonio.py",
     "app_pages/suscripciones.py",
     "app_pages/pagos.py",

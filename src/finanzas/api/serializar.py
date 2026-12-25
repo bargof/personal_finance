@@ -18,7 +18,7 @@ import pandas as pd
 
 def valor(dato: Any) -> Any:
     """Convierte un valor suelto a algo que JSON entienda; lo vacío, a None."""
-    if dato is None or dato is pd.NaT:
+    if dato is None or dato is pd.NaT or dato is pd.NA:
         return None
     if isinstance(dato, Enum):
         return dato.value

@@ -70,6 +70,9 @@ repositorios son los únicos que tocan SQLite.
 | `metas` | Objetivos con monto, fecha y aportación |
 | `patrimonio` | Bienes y deudas que no son cuenta: la casa, el auto |
 | `suscripciones` | Cobros recurrentes normalizados a costo mensual |
+| `deseos` | Lo que se quiere comprar; con `proyecto`, lo que le falta a un proyecto |
+| `listas_super`, `lista_super_articulos` | Plantillas del súper, con lo que suele costar cada cosa |
+| `plan_gastos` | Compras planeadas: qué, cuánto, qué día, con qué cuenta y de qué deseo o lista salió |
 | `configuracion` | Reglas editables (metas, umbrales, moneda) |
 
 Las vistas concentran lo derivado:
@@ -128,6 +131,27 @@ la diferencia; donde no, Patrimonio avisa cuánto falta y en qué cuenta.
   de intereses de centavos se juntan en un ingreso por mes que conserva
   todos los folios, y lo que se desmarca en el asistente no se guarda (o
   se borra, si ya se había guardado).
+
+## Compras en el plan
+
+Una lista del súper, un deseo o algo de un proyecto se pone en el plan con
+su fecha y su cuenta. La cuenta decide qué dinero usa:
+
+- **Efectivo, débito o ahorro**: sale de lo disponible en el mes de la fecha.
+- **Vales**: no toca lo disponible ni el plan; dice cuánto quedaría en ellos.
+- **Tarjeta de crédito**: con día de corte y de pago, cuenta en el mes en que
+  toca pagarla; sin ellos, en el de la compra.
+
+Al marcarla se abre su registro, con el monto y la cuenta que se planearon: se
+guarda como un gasto —en su proyecto, si salió de uno— con las etiquetas
+`planeado` y `lista …`, `proyecto …` o `deseos`, y la lista la tacha. Si
+ese gasto se borra, la compra vuelve a quedar pendiente. Lo que ya estaba
+registrado se puede tachar sin duplicarlo. Tacharla marca también el deseo
+como comprado, y al revés.
+
+Los gastos fijos —la renta, el celular, las suscripciones— se marcan igual:
+se abre su registro con lo que cuestan y su cuenta, y el movimiento queda
+ligado al cargo de esa fecha, aunque se pague con mucha anticipación.
 
 ## Score financiero
 

@@ -41,11 +41,11 @@ struct Raiz: View {
             }
             // Que las cifras no queden en la foto del selector de apps.
             if fase != .active && servidor.configurado {
-                Tema.fondo.ignoresSafeArea()
-                Image(systemName: "dollarsign").font(.system(size: 56, weight: .bold)).foregroundStyle(Tema.acento)
+                Aurora(intensidad: 1.6)
+                Emblema()
             }
         }
-        .background(Tema.fondo)
+        .fondoDeApp()
         .onChange(of: fase) { _, nueva in
             if nueva == .background { abierto = false }
         }
@@ -61,16 +61,38 @@ struct Raiz: View {
     }
 }
 
+/// El signo de la app en un disco de vidrio: la cara del candado y de la
+/// portada que tapa las cifras al salir.
+struct Emblema: View {
+    var body: some View {
+        Image(systemName: "dollarsign")
+            .font(.system(size: 44, weight: .semibold, design: .rounded))
+            .foregroundStyle(LinearGradient(colors: [Tema.tinta, Tema.lavanda], startPoint: .top, endPoint: .bottom))
+            .frame(width: 112, height: 112)
+            .vidrio(radio: 56, brillo: Tema.lavanda)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct Bloqueo: View {
     let abrir: () async -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(Tema.tenue)
-            Button("Desbloquear") { Task { await abrir() } }
-                .buttonStyle(.borderedProminent).tint(Tema.boton).controlSize(.large)
+        VStack(spacing: 28) {
+            Emblema()
+            VStack(spacing: 6) {
+                Text("Finanzas").font(.title2.weight(.semibold))
+                Text("Tus cifras están guardadas").font(.subheadline).foregroundStyle(Tema.tenue)
+            }
+            Button { Task { await abrir() } } label: {
+                Label("Desbloquear", systemImage: "lock.open").fontWeight(.semibold)
+                    .foregroundStyle(.white).padding(.horizontal, 22).frame(minHeight: 48)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain).pastilla(activa: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Aurora(intensidad: 1.6) }
         .task { await abrir() }
     }
 }

@@ -76,7 +76,7 @@ struct ListaMovimientos<Encabezado: View>: View {
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
         .scrollContentBackground(.hidden)
-        .background(Tema.fondo)
+        .fondoDeApp()
         .refreshable { await Task { await cargar(desde: 0) }.value }
         .task(id: Pedido(parametros: parametros, version: servidor.version)) {
             // Un respiro para no pedir con cada letra que se teclea.

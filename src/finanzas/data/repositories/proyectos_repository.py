@@ -98,13 +98,18 @@ class ProyectosRepository:
                     "UPDATE movimientos SET proyecto = ? WHERE proyecto = ?",
                     (proyecto.nombre.strip(), anterior["nombre"]),
                 )
+                conexion.execute(
+                    "UPDATE deseos SET proyecto = ? WHERE proyecto = ?",
+                    (proyecto.nombre.strip(), anterior["nombre"]),
+                )
 
     def eliminar(self, proyecto_id: int, desligar: bool = True) -> None:
         """
         Elimina un proyecto del catálogo.
 
         Por defecto desliga sus movimientos en vez de borrarlos: el gasto
-        ocurrió aunque el proyecto deje de interesar.
+        ocurrió aunque el proyecto deje de interesar. Lo que faltaba por
+        comprar pasa a la lista de deseos.
         """
         with connect(self._db_path) as conexion:
             fila = conexion.execute(
@@ -116,6 +121,10 @@ class ProyectosRepository:
             if desligar:
                 conexion.execute(
                     "UPDATE movimientos SET proyecto = '' WHERE proyecto = ?",
+                    (fila["nombre"],),
+                )
+                conexion.execute(
+                    "UPDATE deseos SET proyecto = '' WHERE proyecto = ?",
                     (fila["nombre"],),
                 )
 

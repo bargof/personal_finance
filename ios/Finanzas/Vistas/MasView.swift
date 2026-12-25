@@ -5,28 +5,46 @@ struct MasView: View {
         NavigationStack {
             List {
                 Section {
-                    NavigationLink { AnalisisView() } label: { Label("Análisis", systemImage: "chart.bar") }
-                    NavigationLink { PresupuestoView() } label: { Label("Presupuesto", systemImage: "gauge.with.needle") }
-                    NavigationLink { FijosView() } label: { Label("Fijos y deudas", systemImage: "calendar") }
+                    NavigationLink { AnalisisView() } label: { Entrada("Análisis", "chart.bar", Tema.lavanda) }
+                    NavigationLink { PresupuestoView() } label: { Entrada("Presupuesto", "gauge.with.needle", Tema.cielo) }
+                    NavigationLink { FijosView() } label: { Entrada("Fijos y deudas", "calendar", Tema.durazno) }
                 }
                 .listRowBackground(Tema.panel)
                 Section("Objetivos") {
-                    NavigationLink { MetasView() } label: { Label("Metas", systemImage: "flag") }
-                    NavigationLink { DeseosView() } label: { Label("Lista de deseos", systemImage: "heart") }
-                    NavigationLink { ProyectosView() } label: { Label("Proyectos", systemImage: "folder") }
+                    NavigationLink { MetasView() } label: { Entrada("Metas", "flag", Tema.menta) }
+                    NavigationLink { DeseosView() } label: { Entrada("Lista de deseos", "heart", Tema.rosa) }
+                    NavigationLink { ProyectosView() } label: { Entrada("Proyectos", "folder", Tema.cielo) }
+                    NavigationLink { SuperView() } label: { Entrada("Lista del súper", "cart", Tema.durazno) }
                 }
                 .listRowBackground(Tema.panel)
                 Section {
-                    NavigationLink { ConexionView() } label: { Label("Conexión y seguridad", systemImage: "lock.shield") }
+                    NavigationLink { ConexionView() } label: { Entrada("Conexión y seguridad", "lock.shield", Tema.tenue) }
                 } footer: {
                     Text("Importar estados de cuenta, catálogos y configuración se quedan en la web.")
                 }
                 .listRowBackground(Tema.panel)
             }
             .scrollContentBackground(.hidden)
-            .background(Tema.fondo)
+            .fondoDeApp()
             .navigationTitle("Más")
         }
+    }
+}
+
+private struct Entrada: View {
+    let titulo, simbolo: String
+    let color: Color
+
+    init(_ titulo: String, _ simbolo: String, _ color: Color) {
+        (self.titulo, self.simbolo, self.color) = (titulo, simbolo, color)
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Insignia(simbolo: simbolo, color: color)
+            Text(titulo)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -63,7 +81,7 @@ struct ConexionView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(Tema.fondo)
+        .fondoDeApp()
         .navigationTitle(servidor.configurado ? "Conexión" : "Finanzas")
         .onAppear { if direccion.isEmpty { direccion = servidor.direccion } }
         .confirmationDialog("¿Desconectar?", isPresented: $desconectando, titleVisibility: .visible) {

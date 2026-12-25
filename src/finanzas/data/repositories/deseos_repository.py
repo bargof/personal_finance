@@ -22,6 +22,7 @@ _CAMPOS = (
     "enlace",
     "notas",
     "comprado_en",
+    "proyecto",
 )
 
 
@@ -31,9 +32,22 @@ class DeseosRepository:
     def __init__(self, db_path: str | None = None) -> None:
         self._db_path = db_path
 
-    def listar(self, incluir_comprados: bool = False) -> pd.DataFrame:
-        """Devuelve los deseos, por prioridad y luego por costo."""
-        filtro = "" if incluir_comprados else "WHERE comprado = 0"
+    def listar(
+        self, incluir_comprados: bool = False, proyecto: str | None = ""
+    ) -> pd.DataFrame:
+        """
+        Devuelve los deseos, por prioridad y luego por costo.
+
+        Por defecto sólo los sueltos, que son la lista de deseos. Con
+        `proyecto`, las cosas por comprar de ese proyecto; con None, todos.
+        """
+        condiciones, parametros = [], []
+        if not incluir_comprados:
+            condiciones.append("comprado = 0")
+        if proyecto is not None:
+            condiciones.append("proyecto = ?")
+            parametros.append(proyecto.strip())
+        filtro = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
         with connect(self._db_path) as conexion:
             df = pd.read_sql_query(
                 f"""
@@ -45,12 +59,14 @@ class DeseosRepository:
                           END, costo
                 """,
                 conexion,
+                params=parametros,
             )
 
         if df.empty:
             return df
 
-        df["comprado_en"] = pd.to_datetime(df["comprado_en"], errors="coerce")
+        for columna in ("comprado_en", "planeado_para"):
+            df[columna] = pd.to_datetime(df[columna], errors="coerce")
         df["comprado"] = df["comprado"].astype(bool)
 
         return df
@@ -110,10 +126,24 @@ class DeseosRepository:
             )
 
     def devolver_a_la_lista(self, deseo_id: int) -> None:
-        """Deshace la compra de un deseo."""
+        """
+        Deshace la compra de un deseo.
+
+        Si se había tachado desde el plan, ahí también vuelve a pendiente:
+        las dos listas hablan de la misma compra.
+        """
         with connect(self._db_path) as conexion:
             conexion.execute(
                 "UPDATE deseos SET comprado_en = NULL WHERE id = ?", (deseo_id,)
+            )
+            conexion.execute(
+                """
+                DELETE FROM plan_pagos
+                 WHERE decision = 'pagado'
+                   AND clave IN (SELECT 'planeado:' || id FROM plan_gastos
+                                  WHERE deseo_id = ?)
+                """,
+                (deseo_id,),
             )
 
     def eliminar(self, deseo_id: int) -> None:
@@ -132,4 +162,5 @@ def _a_valores(deseo: Deseo) -> list[object]:
         deseo.enlace.strip(),
         deseo.notas.strip(),
         deseo.comprado_en.isoformat() if deseo.comprado_en else None,
+        deseo.proyecto.strip(),
     ]

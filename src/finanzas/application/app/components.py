@@ -17,6 +17,7 @@ from finanzas.application.services.analytics_service import (
     TableroPeriodo,
 )
 from finanzas.application.services.catalogos_service import CatalogosService
+from finanzas.application.services.compras_service import ComprasService
 from finanzas.application.services.deseos_service import DeseosService
 from finanzas.application.services.metas_service import MetasService
 from finanzas.application.services.movimientos_service import MovimientosService
@@ -99,6 +100,7 @@ class Servicios:
     deseos: DeseosService
     productos: ProductosService
     pagos: PagosService
+    compras: ComprasService
 
 
 @st.cache_resource
@@ -121,6 +123,7 @@ def obtener_servicios() -> Servicios:
         deseos=DeseosService(),
         productos=ProductosService(),
         pagos=PagosService(),
+        compras=ComprasService(),
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import sqlite3
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
@@ -91,6 +92,9 @@ CLAVE_PASADOS = "plan_meses_pasados"
 #: Cómo se nombra cada fuente en la lista de pagos.
 GASTO_SIN_PAGAR = "Gasto sin pagar"
 GASTO_PLANEADO = "Gasto planeado"
+LISTA_DEL_SUPER = "Súper"
+DESEO = "Deseo"
+COMPRA_CON_TARJETA = "Compra planeada con tarjeta"
 DEUDA_EXIGIBLE = "Deuda exigible"
 SALDO_TARJETA = "Saldo de tarjeta"
 
@@ -185,7 +189,8 @@ class PagosService:
 
         Cada cargo busca el movimiento que lo paga cerca de su fecha: un
         gasto confirmado de su categoría (o que lo nombre) por un monto
-        parecido. Cada movimiento paga un solo cargo.
+        parecido. Cada movimiento paga un solo cargo; el que se registró
+        desde el plan paga el suyo y ningún otro.
 
         Sin movimiento, un cargo que se cobra a una tarjeta de crédito
         cuenta como pagado si el saldo de la tarjeta se verificó en su
@@ -287,11 +292,21 @@ class PagosService:
         # Los de fecha más temprana escogen primero: si dos cargos podrían
         # quedarse con el mismo movimiento, se lo lleva el que vencía antes.
         filas.sort(key=lambda f: (f["fecha"] is None, f["fecha"] or fin, f["servicio"]))
-        usados: set[int] = set()
+        enlazados = {
+            clave: movimiento_id
+            for clave, (movimiento_id, _) in self._plan.cargos_registrados().items()
+        }
+        usados: set[int] = set(enlazados.values())
         tarjetas: dict[int, date] | None = None
         for fila in filas:
             pago = None
-            if fila["fecha"] is not None:
+            enlazado = enlazados.get(f"fijo:{fila['id']}:{fila['fecha']}")
+            if enlazado is not None:
+                # Si no está entre los gastos de estos días, se pagó con
+                # mucha anticipación: lo dice `claves_pagadas`.
+                suyo = gastos[gastos["id"] == enlazado]
+                pago = None if suyo.empty else suyo.iloc[0]
+            elif fila["fecha"] is not None:
                 pago = _buscar_pago(fila, gastos, usados)
             if pago is None and fila["fecha"] is not None and fila["fecha"] <= hoy:
                 if tarjetas is None:
@@ -1321,52 +1336,303 @@ class PagosService:
     # Un gasto que todavía no pasa, con sólo descripción y monto, para ver
     # cómo quedaría el plan si se hace: entra a su mes como algo que toca
     # pagar. No se pospone solo —la idea es ver qué pasa si se gasta—,
-    # pero se puede pagar una parte. Nunca se registra.
+    # pero se puede pagar una parte. Se registra hasta que se compra, y
+    # queda ligado a su movimiento.
+    #
+    # Con qué cuenta se va a pagar decide qué dinero usa: el efectivo del
+    # mes, si es líquida; los vales, que van aparte de lo disponible; o el
+    # efectivo del mes en que se paga la tarjeta, si es de crédito.
 
     def gastos_planeados(self, mes: date | None = None) -> pd.DataFrame:
-        """Los gastos planeados, todos o sólo los de un mes."""
-        filas = [
-            fila | {"mes": date(int(fila["mes"][:4]), int(fila["mes"][5:]), 1)}
-            for fila in self._plan.gastos()
+        """
+        Los gastos planeados, todos o sólo los de un mes.
+
+        `origen` dice de dónde salió cada uno —un deseo, un proyecto, una
+        lista del súper— y `se_paga`, qué día sale el dinero: el de la
+        compra o, con una tarjeta que tiene ciclo, su fecha de pago.
+        """
+        filas = []
+        for fila in self._plan.gastos():
+            inicio = date(int(fila["mes"][:4]), int(fila["mes"][5:]), 1)
+            fecha = date.fromisoformat(fila["fecha"]) if fila["fecha"] else None
+            filas.append(
+                fila
+                | {
+                    "mes": inicio,
+                    "fecha": fecha,
+                    "origen": _origen_de_compra(fila),
+                    "se_paga": _cuando_se_paga(fila, fecha or inicio),
+                }
+            )
+        columnas = [
+            "id",
+            "mes",
+            "concepto",
+            "monto",
+            "fecha",
+            "cuenta_id",
+            "cuenta",
+            "tipo_cuenta",
+            "origen",
+            "se_paga",
+            "deseo_id",
+            "lista_id",
+            "lista",
+            "proyecto",
+            "categoria_id",
+            "movimiento_id",
         ]
-        gastos = pd.DataFrame(filas, columns=["id", "mes", "concepto", "monto"])
+        enteras = [
+            "cuenta_id",
+            "deseo_id",
+            "lista_id",
+            "categoria_id",
+            "movimiento_id",
+        ]
+        gastos = pd.DataFrame(filas, columns=columnas).astype(
+            dict.fromkeys(enteras, "Int64")
+        )
         if mes is not None:
             gastos = gastos[gastos["mes"] == date(mes.year, mes.month, 1)]
         return gastos.reset_index(drop=True)
 
-    def planear_gasto(self, mes: date, concepto: str, monto: float) -> int:
+    def planear_gasto(
+        self,
+        mes: date,
+        concepto: str,
+        monto: float,
+        fecha: date | None = None,
+        cuenta_id: int | None = None,
+        deseo_id: int | None = None,
+        lista_id: int | None = None,
+    ) -> int:
         """
         Planea un gasto en un mes, sólo para el plan.
+
+        Parameters
+        ----------
+        fecha : date, optional
+            El día que se piensa comprar. Manda sobre `mes`: el gasto va al
+            mes de su fecha.
+        cuenta_id : int, optional
+            Con qué se va a pagar. Sin cuenta, sale del efectivo del mes.
+        deseo_id, lista_id : int, optional
+            De qué deseo —suelto o de un proyecto— o lista del súper salió.
 
         Raises
         ------
         ValueError
-            Si falta la descripción o el monto no es positivo.
+            Si falta la descripción, el monto no es positivo o con esa
+            cuenta no se puede pagar una compra.
         """
+        concepto, monto = self._validar_compra(concepto, monto, cuenta_id)
+        try:
+            return self._plan.crear_gasto(
+                fecha or mes, concepto, monto, fecha, cuenta_id, deseo_id, lista_id
+            )
+        except sqlite3.IntegrityError as error:
+            raise ValueError("Eso ya no existe. Actualiza la lista.") from error
+
+    def registrados(self) -> dict[str, date]:
+        """Las compras y los cargos registrados desde el plan: {clave: qué día}."""
+        gastos = self.gastos_planeados()
+        hechas = gastos[gastos["movimiento_id"].notna()]
+        return {f"planeado:{g.id}": g.fecha for g in hechas.itertuples()} | {
+            clave: fecha
+            for clave, (_, fecha) in self._plan.cargos_registrados().items()
+        }
+
+    def cargo_registrado(self, clave: str) -> bool:
+        """Si un cargo fijo ya tiene un movimiento, enlazado o reconocido."""
+        if clave in self._plan.cargos_registrados():
+            return True
+        _, cargo_id, texto = clave.split(":")
+        fecha = date.fromisoformat(texto) if texto != "None" else None
+        calendario = self.calendario(fecha or date.today())
+        if calendario.empty:
+            return False
+        suyo = (calendario["id"] == int(cargo_id)) & (calendario["fecha"] == fecha)
+        return bool(calendario.loc[suyo, "movimiento_id"].notna().any())
+
+    def enlazar_cargo(self, clave: str, movimiento_id: int) -> None:
+        """Da por pagado un cargo fijo con el movimiento que lo registró."""
+        self._plan.enlazar_cargo(clave, int(movimiento_id))
+
+    def cambiar_gasto_planeado(
+        self,
+        gasto_id: int,
+        mes: date,
+        concepto: str,
+        monto: float,
+        fecha: date | None = None,
+        cuenta_id: int | None = None,
+    ) -> None:
+        """
+        Cambia qué, cuánto, cuándo o con qué se va a comprar algo planeado.
+
+        Raises
+        ------
+        ValueError
+            Por lo mismo que `planear_gasto`, o si ya no está en el plan.
+        """
+        concepto, monto = self._validar_compra(concepto, monto, cuenta_id)
+        if not self._plan.actualizar_gasto(
+            int(gasto_id), fecha or mes, concepto, monto, fecha, cuenta_id
+        ):
+            raise ValueError("Ese gasto ya no está en el plan.")
+
+    def _validar_compra(
+        self, concepto: str, monto: float, cuenta_id: int | None
+    ) -> tuple[str, float]:
+        """Normaliza una compra planeada y revisa que se pueda pagar así."""
         concepto = (concepto or "").strip()
         if not concepto:
             raise ValueError("Ponle una descripción al gasto.")
         if float(monto) <= 0:
             raise ValueError("El monto va en positivo.")
-        return self._plan.crear_gasto(
-            date(mes.year, mes.month, 1), concepto, round(float(monto), 2)
+        if cuenta_id is not None:
+            cuentas = self.cuentas_para_comprar()
+            if int(cuenta_id) not in set(cuentas["cuenta_id"].astype(int)):
+                raise ValueError("Con esa cuenta no se puede pagar una compra.")
+        return concepto, round(float(monto), 2)
+
+    def cuentas_para_comprar(self, hoy: date | None = None) -> pd.DataFrame:
+        """
+        Las cuentas con que se puede pagar una compra, con su saldo de hoy.
+
+        Lo líquido, los vales y las tarjetas. Un fondo restringido no: hay
+        que retirarlo primero, y eso se simula aparte.
+        """
+        columnas = ["cuenta_id", "cuenta", "tipo", "saldo"]
+        saldos = self._patrimonio.saldos(hoy or date.today())
+        if saldos.empty:
+            return pd.DataFrame(columns=columnas)
+        sirve = saldos["tipo"].map(
+            lambda t: (
+                TipoCuenta(t).es_liquida
+                or t in (str(TipoCuenta.VALES), str(TipoCuenta.CREDITO))
+            )
+        )
+        elegidas = saldos[sirve & ~saldos["restringida"].astype(bool)]
+        return elegidas.assign(saldo=elegidas["saldo"].round(2))[columnas].reset_index(
+            drop=True
+        )
+
+    def _vales_tras_compras(self, hoy: date) -> dict[int, float]:
+        """
+        Lo que quedaría en los vales después de cada compra planeada con ellos.
+
+        Van en orden de fecha contra lo que hay hoy: lo que depositen
+        después no se sabe, así que no se supone.
+        """
+        gastos = self.gastos_planeados()
+        pagadas = self._plan.claves_pagadas()
+        actual = date(hoy.year, hoy.month, 1)
+        saldos = self.cuentas_para_comprar(hoy).set_index("cuenta_id")["saldo"]
+        quedan: dict[int, float] = {}
+        resultado: dict[int, float] = {}
+        for gasto in gastos.itertuples():
+            if (
+                gasto.tipo_cuenta != str(TipoCuenta.VALES)
+                or gasto.mes < actual
+                or f"planeado:{gasto.id}" in pagadas
+            ):
+                continue
+            cuenta = int(gasto.cuenta_id)
+            antes = quedan.get(cuenta, float(saldos.get(cuenta, 0.0)))
+            quedan[cuenta] = round(antes - float(gasto.monto), 2)
+            resultado[int(gasto.id)] = quedan[cuenta]
+        return resultado
+
+    def enlazar_compra(
+        self,
+        gasto_id: int,
+        movimiento_id: int,
+        fecha: date,
+        monto: float,
+        cuenta_id: int,
+    ) -> None:
+        """Da por hecha una compra planeada con el movimiento que la registró."""
+        self._plan.enlazar_compra(
+            int(gasto_id),
+            int(movimiento_id),
+            fecha,
+            round(float(monto), 2),
+            int(cuenta_id),
         )
 
     def quitar_gasto_planeado(self, gasto_id: int) -> None:
         """Quita un gasto planeado."""
         self._plan.eliminar_gasto(int(gasto_id))
 
-    def _obligaciones_planeadas(self, mes: date) -> list[Obligacion]:
-        """Los gastos planeados de un mes, como algo que toca pagar."""
-        return [
-            Obligacion(
-                clave=f"planeado:{int(fila.id)}",
-                concepto=fila.concepto,
-                origen=GASTO_PLANEADO,
-                monto=float(fila.monto),
+    def _obligaciones_planeadas(
+        self, mes: date, desde: date, hoy: date, reglas: pd.DataFrame
+    ) -> list[Obligacion]:
+        """
+        Los gastos planeados de un mes, como algo que toca pagar.
+
+        Lo que se compra con vales, o con una tarjeta que se paga otro mes,
+        está en su mes sin usar su efectivo. Lo de la tarjeta se pide en el
+        mes en que toca pagarla, mientras la compra no se tache: después ya
+        es parte de lo que la tarjeta debe. `desde` es el primer mes del
+        plan: lo que se planeó antes y no se hizo no se cobra.
+        """
+        obligaciones = []
+        gastos = self.gastos_planeados()
+        pagadas = self._plan.claves_pagadas()
+        vales = self._vales_tras_compras(hoy)
+        for gasto in gastos.itertuples():
+            clave = f"planeado:{gasto.id}"
+            con_tarjeta = gasto.tipo_cuenta == str(TipoCuenta.CREDITO)
+            mes_de_pago = date(gasto.se_paga.year, gasto.se_paga.month, 1)
+            otro_mes = con_tarjeta and mes_de_pago != gasto.mes
+            regla = (
+                reglas.loc[int(gasto.cuenta_id)]
+                if con_tarjeta and int(gasto.cuenta_id) in reglas.index
+                else None
             )
-            for fila in self.gastos_planeados(mes).itertuples()
-        ]
+
+            if gasto.mes == mes:
+                aparte = ""
+                if gasto.tipo_cuenta == str(TipoCuenta.VALES):
+                    queda = vales.get(int(gasto.id), 0.0)
+                    aparte = "Sale de tus vales" + (
+                        f": te quedarían ${queda:,.2f}"
+                        if queda >= 0
+                        else f": con lo que tienen hoy faltan ${-queda:,.2f}"
+                    )
+                elif otro_mes:
+                    aparte = f"Lo pagas con la tarjeta el {gasto.se_paga:%d/%m/%Y}"
+                obligacion = Obligacion(
+                    clave=clave,
+                    concepto=gasto.concepto,
+                    origen=gasto.origen
+                    + (f" · con {gasto.cuenta}" if gasto.cuenta else ""),
+                    monto=float(gasto.monto),
+                    vence=gasto.fecha,
+                    aparte=aparte,
+                )
+                if regla is not None and not aparte:
+                    obligacion = _con_reglas_de_deuda(obligacion, regla)
+                obligaciones.append(obligacion)
+
+            if (
+                otro_mes
+                and mes_de_pago == mes
+                and gasto.mes >= desde
+                and clave not in pagadas
+            ):
+                cargo = Obligacion(
+                    clave=f"cargo:{int(gasto.cuenta_id)}:{gasto.id}",
+                    concepto=f"{gasto.concepto} (con {gasto.cuenta})",
+                    origen=COMPRA_CON_TARJETA,
+                    monto=float(gasto.monto),
+                    vence=gasto.se_paga,
+                )
+                obligaciones.append(
+                    cargo if regla is None else _con_reglas_de_deuda(cargo, regla)
+                )
+        return obligaciones
 
     def acciones_del_plan(
         self, plan: list[MesDelPlan], hoy: date | None = None
@@ -1411,7 +1677,15 @@ class PagosService:
                         "accion": "Gasto planeado",
                         "concepto": gasto.concepto,
                         "monto": float(gasto.monto),
-                        "detalle": "Sólo en el plan",
+                        "detalle": " · ".join(
+                            p
+                            for p in (
+                                "Sólo en el plan",
+                                f"el {gasto.fecha:%d/%m}" if gasto.fecha else "",
+                                f"con {gasto.cuenta}" if gasto.cuenta else "",
+                            )
+                            if p
+                        ),
                     }
                 )
             liquidacion = _dia_del_mes(mes.mes, DIA_LIQUIDACION_FONDO)
@@ -1597,7 +1871,17 @@ class PagosService:
         Quita la marca de cualquier mes —la de un cargo de una sola vez vale
         en todos— y lo decidido para ese concepto en este mes, para que
         regrese a la sugerencia.
+
+        Raises
+        ------
+        ValueError
+            Si ya se registró desde el plan: lo dice su movimiento.
         """
+        if clave in self.registrados():
+            raise ValueError(
+                "Eso ya está registrado. Si no fue así, borra su movimiento y "
+                "vuelve a quedar pendiente."
+            )
         self._plan.quitar_pagado(clave)
         self._plan.quitar_ajuste(mes, clave)
 
@@ -1683,7 +1967,10 @@ class PagosService:
             EntradaMes(
                 inicio,
                 entra,
-                (*primeras, *self._obligaciones_planeadas(inicio)),
+                (
+                    *primeras,
+                    *self._obligaciones_planeadas(inicio, inicio, hoy, reglas),
+                ),
             )
         ]
 
@@ -1761,7 +2048,9 @@ class PagosService:
                     )
                 )
 
-            obligaciones.extend(self._obligaciones_planeadas(siguiente))
+            obligaciones.extend(
+                self._obligaciones_planeadas(siguiente, inicio, hoy, reglas)
+            )
             retiros = (
                 sum(monto for _, monto in self._retiros_del_mes(siguiente, hoy))
                 + self._ingreso_simulado(siguiente, hoy)
@@ -1950,6 +2239,9 @@ class PagosService:
         for clave in self._plan.claves_pagadas():
             if clave.startswith(("fijo:", "sinpagar:", "planeado:", "parcialidad:")):
                 guardadas.setdefault(clave, (str(Decision.PAGADO), None))
+            # Una compra hecha ya no se paga por partes ni se pospone.
+            if clave.startswith("planeado:"):
+                guardadas[clave] = (str(Decision.PAGADO), None)
         if es_el_primero:
             sufijo = f":{mes:%Y-%m}"
             for clave, valor in list(guardadas.items()):
@@ -2109,7 +2401,7 @@ class PagosService:
 
 #: Las claves de lo que se debe a una tarjeta o un préstamo. Su monto sale
 #: del saldo de la cuenta, así que lo que ya se pagó lo dice ese saldo.
-CLAVES_DE_DEUDA = ("exigible:", "tarjeta:", "parcialidad:")
+CLAVES_DE_DEUDA = ("exigible:", "tarjeta:", "parcialidad:", "cargo:")
 
 
 def es_de_deuda(clave: str) -> bool:
@@ -2121,6 +2413,43 @@ def es_de_deuda(clave: str) -> bool:
     al verificar el saldo de la cuenta (o al registrar el pago).
     """
     return clave.startswith(CLAVES_DE_DEUDA)
+
+
+def es_compra_planeada(clave: str) -> bool:
+    """Si es un gasto que se planeó a mano: su fecha es la de la compra."""
+    return clave.startswith("planeado:")
+
+
+def se_registra(clave: str) -> bool:
+    """Si marcarlo abre su registro: una compra planeada o un cargo fijo."""
+    return clave.startswith(("planeado:", "fijo:"))
+
+
+def _origen_de_compra(fila: dict[str, object]) -> str:
+    """De dónde salió un gasto planeado, dicho para la lista."""
+    if fila["lista_id"] is not None:
+        return LISTA_DEL_SUPER
+    if fila["deseo_id"] is not None:
+        return str(fila["proyecto"]) or DESEO
+    return GASTO_PLANEADO
+
+
+def _cuando_se_paga(fila: dict[str, object], compra: date) -> date:
+    """
+    Qué día sale el dinero de una compra.
+
+    Con una tarjeta que tiene ciclo, en la fecha de pago del corte en que
+    cae la compra; la del día del corte todavía entra en él. Sin ciclo no
+    se sabe, y se cuenta el día de la compra, como lo demás de esa tarjeta.
+    """
+    if (
+        fila["tipo_cuenta"] != str(TipoCuenta.CREDITO)
+        or fila["dia_corte"] is None
+        or fila["dia_pago"] is None
+    ):
+        return compra
+    corte = siguiente_dia(int(fila["dia_corte"]), compra - timedelta(days=1))
+    return siguiente_dia(int(fila["dia_pago"]), corte)
 
 
 def _cargos_pendientes(calendario: pd.DataFrame) -> list[dict[str, object]]:

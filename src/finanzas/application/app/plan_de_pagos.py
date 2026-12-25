@@ -24,9 +24,16 @@ from finanzas.application.services.pagos_service import (
     DIA_LIMITE_RETIRO,
     DIA_LIQUIDACION_FONDO,
     VistaDelPlan,
+    es_compra_planeada,
     es_de_deuda,
+    se_registra,
 )
-from finanzas.domain.enums import EstadoPago, TipoCuenta, TipoMovimiento
+from finanzas.domain.enums import (
+    EstadoPago,
+    Necesidad,
+    TipoCuenta,
+    TipoMovimiento,
+)
 from finanzas.domain.plan import (
     Decision,
     MesDelPlan,
@@ -39,11 +46,12 @@ from finanzas.domain.plan import (
 # Plan de pagos: la lista del mes y cómo se ve el resto del año
 #
 # Lo primero es la lista: cada cosa que toca pagar, con su casilla.
-# Marcar un cargo es decir «ya lo pagué»; marcar una deuda o un
-# retiro del fondo abre el registro del traspaso, que es lo que de
-# verdad los mueve. Pagar una parte o posponer está en el menú de
-# cada renglón, y cada cambio rehace el plan. Lo que se guarda son
-# esas decisiones y marcas, para no repetirlas.
+# Marcar un cargo es decir «ya lo pagué»; marcar una deuda, un
+# retiro del fondo, un gasto fijo o una compra planeada abre su
+# registro, que es lo que de verdad los mueve. Pagar una parte o
+# posponer está en el menú de cada renglón, y cada cambio rehace el
+# plan. Lo que se guarda son esas decisiones y marcas, para no
+# repetirlas.
 # ═══════════════════════════════════════════════════════════
 
 PAGAR = "Pagar"
@@ -181,33 +189,206 @@ def _simulados() -> None:
                 st.rerun()
 
 
+#: De dónde puede salir lo que se planea comprar.
+OTRA_COSA = "Otra cosa"
+DEL_SUPER = "Lista del súper"
+DE_DESEOS = "Deseo"
+DE_PROYECTO = "De un proyecto"
+
+
+def _campos_de_compra(
+    clave: str,
+    concepto: str,
+    monto: float,
+    fecha: date,
+    cuenta_id: int | None,
+) -> dict[str, object]:
+    """
+    Los campos de una compra planeada: qué, cuánto, qué día y con qué.
+
+    Van dentro de un formulario. La fecha decide el mes; la cuenta, qué
+    dinero usa: los vales no tocan lo disponible y una tarjeta se paga en
+    su fecha.
+    """
+    cuentas = {
+        f"{c.cuenta} · {'debes' if c.saldo < 0 else 'hay'} "
+        f"{moneda(abs(c.saldo), decimales=2)}": int(c.cuenta_id)
+        for c in obtener_servicios().compras.cuentas().itertuples()
+    }
+    opciones = {"Sin decidir": None} | cuentas
+    ids = list(opciones.values())
+    arriba = st.columns([3, 1])
+    with arriba[0]:
+        concepto = st.text_input(
+            "Descripción",
+            value=concepto,
+            placeholder="Regalo, viaje…",
+            key=f"gasto_planeado_concepto_{clave}",
+        )
+    with arriba[1]:
+        monto = st.number_input(
+            "Monto",
+            min_value=0.0,
+            value=float(monto),
+            step=100.0,
+            format="%.2f",
+            key=f"gasto_planeado_monto_{clave}",
+        )
+    abajo = st.columns(2)
+    with abajo[0]:
+        cuando = st.date_input(
+            "Cuándo lo compras",
+            value=fecha,
+            format="DD/MM/YYYY",
+            key=f"gasto_planeado_fecha_{clave}",
+            help="Va al mes de esta fecha.",
+        )
+    with abajo[1]:
+        con_que = st.selectbox(
+            "Con qué lo pagas",
+            list(opciones),
+            index=ids.index(cuenta_id) if cuenta_id in ids else 0,
+            key=f"gasto_planeado_cuenta_{clave}",
+            help=(
+                "Los vales no usan tu efectivo. Una tarjeta con día de corte y "
+                "de pago se cobra en el mes en que toca pagarla."
+            ),
+        )
+    return {
+        "concepto": concepto,
+        "monto": monto,
+        "fecha": cuando,
+        "cuenta_id": opciones[con_que],
+    }
+
+
+def _elegir_compra(mes: date) -> tuple[str, dict[str, object]]:
+    """
+    Qué se va a planear: algo escrito, una lista del súper, un deseo o algo
+    de un proyecto. Devuelve una clave que cambia con lo elegido —para que
+    el formulario se llene con ello— y los datos con que se llena.
+    """
+    compras = obtener_servicios().compras
+    de_donde = st.segmented_control(
+        "Qué quieres planear",
+        [OTRA_COSA, DEL_SUPER, DE_DESEOS, DE_PROYECTO],
+        default=OTRA_COSA,
+        key=f"gasto_planeado_origen_{mes:%Y-%m}",
+    )
+    base = f"{mes:%Y-%m}"
+    vacio = {"concepto": "", "monto": 0.0, "cuenta_id": None}
+
+    if de_donde == DEL_SUPER:
+        listas = {lista["nombre"]: lista for lista in compras.listas()}
+        if not listas:
+            st.caption("Arma tu lista en **Objetivos → Lista del súper**.")
+            return base, vacio
+        nombre = st.selectbox(
+            "Lista", list(listas), key=f"gasto_planeado_lista_{mes:%Y-%m}"
+        )
+        lista = listas[nombre]
+        return f"{base}_lista{lista['id']}", {
+            "concepto": nombre,
+            "monto": lista["total"],
+            "cuenta_id": compras.cuenta_sugerida(del_super=True),
+            "lista_id": lista["id"],
+        }
+
+    if de_donde in (DE_DESEOS, DE_PROYECTO):
+        cosas = compras.por_comprar()
+        if not cosas.empty:
+            suelto = cosas["proyecto"] == ""
+            cosas = cosas[suelto if de_donde == DE_DESEOS else ~suelto]
+        if cosas.empty:
+            st.caption(
+                "No hay deseos por planear. Se agregan en **Objetivos → Lista de "
+                "deseos**."
+                if de_donde == DE_DESEOS
+                else "No hay cosas por planear. Se agregan en **Objetivos → "
+                "Proyectos**."
+            )
+            return base, vacio
+        por_id = {int(c.id): c for c in cosas.itertuples()}
+        elegida = st.selectbox(
+            "Cuál",
+            list(por_id),
+            format_func=lambda i: (
+                (f"{por_id[i].proyecto}: " if por_id[i].proyecto else "")
+                + f"{por_id[i].nombre} · {moneda(por_id[i].costo, decimales=2)}"
+            ),
+            key=f"gasto_planeado_deseo_{mes:%Y-%m}_{de_donde}",
+        )
+        cosa = por_id[elegida]
+        return f"{base}_deseo{elegida}", {
+            "concepto": cosa.nombre,
+            "monto": float(cosa.costo),
+            "cuenta_id": compras.cuenta_sugerida(del_super=False),
+            "deseo_id": elegida,
+        }
+
+    return base, vacio
+
+
 def _gastos_planeados(mes: date) -> None:
     """
-    Los gastos que se planean en el mes, con sólo descripción y monto.
+    Lo que se planea comprar en el mes: qué, cuánto, qué día y con qué.
 
-    Entran al mes como algo que toca pagar, para ver cómo quedaría todo si
-    se hacen. Nunca se registran.
+    Entra al mes como algo que toca pagar, para ver cómo quedaría todo si
+    se hace. Se registra al marcarla en la lista; de ahí en adelante es un
+    movimiento y ya no se cambia aquí.
     """
     servicios = obtener_servicios()
     gastos = servicios.pagos.gastos_planeados(mes)
+    gastos = gastos[gastos["movimiento_id"].isna()]
+    hoy = date.today()
     with st.expander(
-        f"Planear un gasto en {nombre_mes(mes)}"
+        f"Planear una compra en {nombre_mes(mes)}"
         + (f" ({len(gastos)})" if not gastos.empty else ""),
         icon=":material/shopping_cart:",
         expanded=not gastos.empty,
     ):
         st.caption(
-            "Un gasto que todavía no haces, para ver cómo quedaría el plan: sale "
-            "de lo que tienes ese mes y lo ves abajo como algo que pagas. Puedes "
-            "pagar sólo una parte. Nada de esto se registra."
+            "Del súper, de tus deseos, de un proyecto o lo que escribas. La ves "
+            "arriba, en la lista del mes; se registra hasta que la marcas."
         )
         for fila in gastos.itertuples():
-            columnas = st.columns([4, 1])
+            columnas = st.columns([5, 2, 2], vertical_alignment="center")
             with columnas[0]:
                 st.markdown(
-                    f"**{fila.concepto}** · {moneda_md(fila.monto, decimales=2)}"
+                    f"**{_escapar(fila.concepto)}** · "
+                    f"{moneda_md(fila.monto, decimales=2)}"
                 )
-            with columnas[1]:
+                st.caption(
+                    " · ".join(
+                        p
+                        for p in (
+                            _escapar(fila.origen),
+                            f"el {fila.fecha:%d/%m}" if fila.fecha else "",
+                            f"con {_escapar(fila.cuenta)}" if fila.cuenta else "",
+                        )
+                        if p
+                    )
+                )
+            with columnas[1], st.popover("Cambiar", icon=":material/edit_calendar:"):
+                with st.form(f"cambiar_gasto_planeado_{fila.id}", border=False):
+                    datos = _campos_de_compra(
+                        f"id{fila.id}",
+                        fila.concepto,
+                        fila.monto,
+                        fila.fecha or max(mes, hoy),
+                        None if pd.isna(fila.cuenta_id) else int(fila.cuenta_id),
+                    )
+                    if st.form_submit_button("Guardar", icon=":material/save:"):
+                        try:
+                            servicios.pagos.cambiar_gasto_planeado(
+                                int(fila.id), mes, **datos
+                            )
+                        except ValueError as error:
+                            reportar_error(error)
+                        else:
+                            _avisar_si_es_otro_mes(mes, datos["fecha"])
+                            st.rerun()
+            with columnas[2]:
                 if st.button(
                     "Quitar",
                     icon=":material/delete:",
@@ -216,31 +397,34 @@ def _gastos_planeados(mes: date) -> None:
                     servicios.pagos.quitar_gasto_planeado(int(fila.id))
                     st.rerun()
 
-        with st.form(
-            f"nuevo_gasto_planeado_{mes:%Y-%m}", clear_on_submit=True, border=False
-        ):
-            columnas = st.columns([3, 1])
-            with columnas[0]:
-                concepto = st.text_input(
-                    "Descripción",
-                    placeholder="Regalo, viaje…",
-                    key=f"gasto_planeado_concepto_{mes:%Y-%m}",
-                )
-            with columnas[1]:
-                monto = st.number_input(
-                    "Monto",
-                    min_value=0.0,
-                    step=100.0,
-                    format="%.2f",
-                    key=f"gasto_planeado_monto_{mes:%Y-%m}",
-                )
+        clave, propuesta = _elegir_compra(mes)
+        with st.form(f"nuevo_gasto_planeado_{clave}", clear_on_submit=True):
+            datos = _campos_de_compra(
+                clave,
+                propuesta["concepto"],
+                propuesta["monto"],
+                max(mes, hoy),
+                propuesta["cuenta_id"],
+            )
             if st.form_submit_button("Agregar al plan", icon=":material/add:"):
                 try:
-                    servicios.pagos.planear_gasto(mes, concepto, monto)
+                    servicios.pagos.planear_gasto(
+                        mes,
+                        **datos,
+                        deseo_id=propuesta.get("deseo_id"),
+                        lista_id=propuesta.get("lista_id"),
+                    )
                 except ValueError as error:
                     reportar_error(error)
                 else:
+                    _avisar_si_es_otro_mes(mes, datos["fecha"])
                     st.rerun()
+
+
+def _avisar_si_es_otro_mes(mes: date, fecha: object) -> None:
+    """Una compra con fecha de otro mes no se ve en el que está abierto."""
+    if isinstance(fecha, date) and (fecha.year, fecha.month) != (mes.year, mes.month):
+        st.toast(f"Quedó en {nombre_mes(fecha)}.", icon=":material/event:")
 
 
 def _retiro_simulado(mes: date, hoy: date, desde: date, final: date) -> None:
@@ -386,11 +570,13 @@ def _al_marcar(mes: date, clave: str, clave_widget: str) -> None:
 
 def _pedir_registro(clave_widget: str, pedido: dict[str, object]) -> None:
     """
-    La casilla de una deuda o de un retiro: abre el registro del traspaso.
+    La casilla de una deuda, un retiro, una compra o un gasto fijo.
+
+    Abre su registro.
 
     No se tacha sola: lo pagado a una tarjeta lo dice el traspaso que se
-    registra —baja lo que se debe—, y eso lo hace el diálogo. Si se cierra
-    sin registrar, la casilla queda como estaba.
+    registra —baja lo que se debe—, y lo demás, su gasto. Eso lo hace el
+    diálogo; si se cierra sin registrar, la casilla queda como estaba.
     """
     st.session_state[clave_widget] = False
     st.session_state[POR_REGISTRAR] = pedido
@@ -466,6 +652,108 @@ def _registrar_traspaso(pedido: dict[str, object]) -> None:
         else:
             invalidar_datos()
             st.rerun()
+
+
+@st.dialog("Registrar el pago")
+def _registrar_gasto(pedido: dict[str, object]) -> None:
+    """
+    Registra una compra planeada o un gasto fijo, con lo que ya se sabe.
+
+    Se puede corregir lo que cambió al pagar: cuánto fue, con qué se pagó
+    y qué día. Si el gasto ya estaba registrado —a mano o importado del
+    banco—, se marca sin registrarlo otra vez.
+    """
+    servicios = obtener_servicios()
+    clave = str(pedido["clave"])
+    cuentas = {
+        str(c.cuenta): int(c.cuenta_id)
+        for c in servicios.compras.cuentas().itertuples()
+    }
+    catalogo = servicios.catalogos.opciones_captura()["categorias"]
+    categorias = {
+        str(c.nombre): int(c.id)
+        for c in catalogo[catalogo["tipo"] == str(TipoMovimiento.GASTO)].itertuples()
+    }
+
+    def lugar(opciones: dict[str, int], elegido: object) -> int | None:
+        valores = list(opciones.values())
+        return valores.index(elegido) if elegido in valores else None
+
+    st.markdown(f"**{_escapar(str(pedido['concepto']))}**")
+    monto = st.number_input(
+        "Cuánto fue",
+        min_value=0.01,
+        value=max(float(pedido["monto"]), 0.01),
+        step=100.0,
+        format="%.2f",
+        key=f"compra_monto_{clave}",
+    )
+    cuenta = st.selectbox(
+        "Con qué pagaste",
+        list(cuentas),
+        index=lugar(cuentas, pedido["cuenta_id"]),
+        placeholder="Elige una cuenta",
+        key=f"compra_cuenta_{clave}",
+    )
+    categoria = st.selectbox(
+        "Categoría",
+        list(categorias),
+        index=lugar(categorias, pedido["categoria_id"]),
+        placeholder="Elige una categoría",
+        key=f"compra_categoria_{clave}",
+    )
+    necesidades = [str(Necesidad.ESENCIAL), str(Necesidad.DESEO)]
+    necesidad = st.segmented_control(
+        "Necesidad",
+        necesidades,
+        default=pedido["necesidad"],
+        key=f"compra_necesidad_{clave}",
+    )
+    fecha = st.date_input(
+        "Fecha",
+        value=date.today(),
+        max_value=date.today(),
+        format="DD/MM/YYYY",
+        key=f"compra_fecha_{clave}",
+    )
+    st.caption(
+        "Se registra como un gasto, con las etiquetas "
+        f"**{_escapar(str(pedido['etiquetas']))}**, y la lista lo tacha sola."
+    )
+    columnas = st.columns(2)
+    with columnas[0]:
+        registrar = st.button(
+            "Registrar",
+            type="primary",
+            icon=":material/check:",
+            disabled=cuenta is None or categoria is None,
+            width="stretch",
+        )
+    with columnas[1]:
+        solo_marcar = st.button(
+            "Ya estaba registrado",
+            help="Lo tacha sin registrar otro gasto.",
+            width="stretch",
+        )
+    if not (registrar or solo_marcar):
+        return
+    try:
+        if registrar:
+            servicios.compras.registrar(
+                clave,
+                fecha=fecha,
+                monto=float(monto),
+                cuenta_id=cuentas[cuenta],
+                categoria_id=categorias[categoria],
+                necesidad=necesidad or str(pedido["necesidad"]),
+            )
+        else:
+            servicios.pagos.decidir(pedido["mes"], clave, str(Decision.PAGADO))
+    except ValueError as error:
+        reportar_error(error)
+    else:
+        invalidar_datos()
+        st.rerun()
 
 
 def _renglon(
@@ -611,7 +899,10 @@ def _detalle(resolucion: Resolucion, actual: str, destino: str) -> str:
     obligacion = resolucion.obligacion
     partes = [obligacion.origen]
     if obligacion.vence is not None:
-        partes.append(f"vence {obligacion.vence:%d/%m}")
+        cuando = "el" if es_compra_planeada(obligacion.clave) else "vence"
+        partes.append(f"{cuando} {obligacion.vence:%d/%m}")
+    if resolucion.aparte:
+        return " · ".join([*partes, obligacion.aparte]).replace("$", "\\$")
     if obligacion.arrastrada:
         partes.append("viene del mes anterior")
     if resolucion.manual:
@@ -628,6 +919,8 @@ def _detalle(resolucion: Resolucion, actual: str, destino: str) -> str:
 def _monto_de(resolucion: Resolucion) -> str:
     """Lo que se paga del concepto; si es una parte, de cuánto."""
     total = resolucion.obligacion.monto
+    if resolucion.aparte:
+        return moneda(total, decimales=2)
     if 0 < resolucion.pagado + 0.005 < total:
         return (
             f"{moneda(resolucion.pagado, decimales=2)} de {moneda(total, decimales=2)}"
@@ -649,10 +942,15 @@ def _lista_del_mes(
     en curso, lo que ya dicen los registros: los cargos fijos pagados, los
     traspasos a una deuda y lo que se retiró del fondo. Una deuda o un
     retiro no se marcan: se registra el traspaso, que es lo que los mueve.
+    Una compra planeada y un gasto fijo tampoco: se registra el gasto.
     """
     servicios = obtener_servicios()
     mes = mes_plan.mes
     decisiones = servicios.pagos.decisiones(mes)
+    por_registrar = servicios.compras.por_registrar(
+        r.obligacion.clave for r in mes_plan.resoluciones
+    )
+    registrados = servicios.pagos.registrados()
 
     pendientes: list[Callable[[], None]] = []
     hechos: list[Callable[[], None]] = []
@@ -668,7 +966,20 @@ def _lista_del_mes(
             if decidido is not None
             else _estado_actual(resolucion)
         )
+        if registrado := registrados.get(obligacion.clave):
+            return lambda: _renglon(
+                f"{clave_widget}_registrado",
+                obligacion.concepto,
+                moneda(obligacion.monto, decimales=2),
+                f"{obligacion.origen} · registrado el {registrado:%d/%m}",
+                True,
+                bloqueado=True,
+                ayuda="Lo dice el movimiento que registraste.",
+            )
         if resolucion.ya_pagado:
+            if se_registra(obligacion.clave):
+                # La casilla pendiente quedó en falso al abrir el registro.
+                clave_widget += "_marcado"
             return lambda: _renglon(
                 clave_widget,
                 obligacion.concepto,
@@ -678,6 +989,21 @@ def _lista_del_mes(
                 al_marcar=_al_marcar,
                 args=(mes, obligacion.clave, clave_widget),
                 ayuda="Desmárcalo si todavía no lo pagas.",
+            )
+        registro = por_registrar.get(obligacion.clave)
+        if registro is not None:
+            registro |= {"mes": mes}
+        if resolucion.aparte:
+            return lambda: _renglon(
+                clave_widget,
+                obligacion.concepto,
+                _monto_de(resolucion),
+                _detalle(resolucion, actual, destino),
+                False,
+                al_marcar=_pedir_registro,
+                args=(clave_widget, registro),
+                ayuda="Márcalo al comprarlo: se abre para registrarlo. No usa "
+                "el efectivo del mes.",
             )
         if es_de_deuda(obligacion.clave):
             pedido = {
@@ -712,9 +1038,13 @@ def _lista_del_mes(
             _monto_de(resolucion),
             _detalle(resolucion, actual, destino),
             False,
-            al_marcar=_al_marcar,
-            args=(mes, obligacion.clave, clave_widget),
-            ayuda="Márcalo cuando lo pagues.",
+            al_marcar=_al_marcar if registro is None else _pedir_registro,
+            args=(mes, obligacion.clave, clave_widget)
+            if registro is None
+            else (clave_widget, registro),
+            ayuda="Márcalo cuando lo pagues."
+            if registro is None
+            else "Márcalo al pagarlo: se abre para registrarlo.",
             opciones=lambda: _opciones(mes, resolucion, destino, decidido, en_curso),
         )
 
@@ -844,7 +1174,9 @@ def _lista_del_mes(
             renglon()
 
     pedido = st.session_state.pop(POR_REGISTRAR, None)
-    if pedido:
+    if pedido and "clave" in pedido:
+        _registrar_gasto(pedido)
+    elif pedido:
         _registrar_traspaso(pedido)
 
 

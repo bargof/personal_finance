@@ -8,6 +8,8 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from finanzas.application.services.catalogos_service import CatalogosService
+from finanzas.application.services.compras_service import ComprasService
+from finanzas.application.services.deseos_service import DeseosService
 from finanzas.application.services.movimientos_service import MovimientosService
 from finanzas.application.services.pagos_service import PagosService
 from finanzas.application.services.patrimonio_service import PatrimonioService
@@ -334,6 +336,36 @@ def test_el_traspaso_a_la_tarjeta_la_tacha(con_tarjeta):
     assert pagada.value and pagada.disabled
 
 
+def _claves_del_mes() -> list[str]:
+    """Las claves de lo que toca este mes en el plan."""
+    hoy = date.today()
+    (mes, *_) = PagosService().vista_del_plan(hoy, anio=hoy.year).meses
+    return [r.obligacion.clave for r in mes.resoluciones]
+
+
+def _registro(clave: str) -> AppTest:
+    """
+    El diálogo que registra algo del plan, solo.
+
+    En el navegador, usar un diálogo vuelve a correr sólo el diálogo; aquí
+    corre la página entera, que ya no lo abre. Por eso se prueba aparte.
+    """
+
+    def script(clave: str) -> None:
+        from datetime import date
+
+        from finanzas.application.app.components import obtener_servicios
+        from finanzas.application.app.plan_de_pagos import _registrar_gasto
+
+        pedido = obtener_servicios().compras.por_registrar([clave]).get(clave)
+        if pedido is not None:
+            _registrar_gasto(pedido | {"mes": date.today().replace(day=1)})
+
+    prueba = AppTest.from_function(script, args=(clave,), default_timeout=30).run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+    return prueba
+
+
 def test_marcar_pagado_lo_tacha_y_lo_saca_de_lo_que_pagas(con_tarjeta):
     hoy = date.today()
     SuscripcionesService().crear(
@@ -345,21 +377,56 @@ def test_marcar_pagado_lo_tacha_y_lo_saca_de_lo_que_pagas(con_tarjeta):
     prueba = _pagina()
     antes = next(m for m in prueba.metric if m.label == "Por pagar").value
 
-    casilla = _casilla(prueba, "Gimnasio")
-    clave = casilla.key
-    casilla.check().run()
+    # Marcarlo abre su registro; aquí ya estaba registrado de otra forma.
+    _casilla(prueba, "Gimnasio").check().run()
     assert not prueba.exception, [str(e) for e in prueba.exception]
+    assert not _casilla(prueba, "Gimnasio").value
+    clave = next(c for c in _claves_del_mes() if c.startswith("fijo:"))
+    registro = _registro(clave)
+    next(b for b in registro.button if b.label == "Ya estaba registrado").click().run()
+    prueba.run()
 
     decididas = PagosService().decisiones(hoy.replace(day=1))
     assert [d for d, _ in decididas.values()] == ["pagado"]
     assert next(m for m in prueba.metric if m.label == "Por pagar").value != antes
-    assert prueba.checkbox(key=clave).label == "~~Gimnasio~~"
+    hecha = next(c for c in prueba.checkbox if c.label == "~~Gimnasio~~")
+    assert hecha.value
 
     # Desmarcarla lo regresa a por pagar.
-    prueba.checkbox(key=clave).uncheck().run()
+    hecha.uncheck().run()
     assert not prueba.exception, [str(e) for e in prueba.exception]
     assert PagosService().decisiones(hoy.replace(day=1)) == {}
-    assert prueba.checkbox(key=clave).label == "Gimnasio"
+    assert _casilla(prueba, "Gimnasio").label == "Gimnasio"
+
+
+def test_registrar_un_gasto_fijo_desde_la_lista(con_tarjeta):
+    """La renta trae su monto; se elige con qué se pagó y queda tachada."""
+    hoy = date.today()
+    renta = int(
+        CatalogosService().categorias().query("nombre == 'Vivienda'").iloc[0]["id"]
+    )
+    SuscripcionesService().crear(
+        servicio="Renta",
+        costo_por_cobro=3_000.0,
+        categoria_id=renta,
+        proximo_cobro=date(hoy.year, hoy.month, min(hoy.day + 1, 28)),
+        clase="Gasto fijo",
+    )
+    clave = next(c for c in _claves_del_mes() if c.startswith("fijo:"))
+    registro = _registro(clave)
+    assert (
+        next(n for n in registro.number_input if n.label == "Cuánto fue").value == 3_000
+    )
+    assert next(b for b in registro.button if b.label == "Registrar").disabled
+    pagaste = next(s for s in registro.selectbox if s.label == "Con qué pagaste")
+    pagaste.set_value(pagaste.options[0]).run()
+    next(b for b in registro.button if b.label == "Registrar").click().run()
+    assert not registro.exception, [str(e) for e in registro.exception]
+
+    (movimiento,) = MovimientosService().buscar(texto="Renta").itertuples()
+    assert (movimiento.monto, movimiento.naturaleza) == (3_000.0, "Fijo")
+    assert movimiento.etiquetas == "planeado, gasto fijo"
+    assert any(c.label == "~~Renta~~" and c.disabled for c in _pagina().checkbox)
 
 
 def test_una_parte_decidida_hoy_guarda_lo_que_se_debia(con_tarjeta):
@@ -415,3 +482,89 @@ def test_las_cifras_de_arriba_siguen_al_mes_abierto(con_tarjeta):
     # Al salir y volver, la página abre otra vez el mes de hoy.
     otra = _pagina()
     assert "Ingreso del mes" in [m.label for m in otra.metric]
+
+
+def test_planear_un_deseo_con_vales(con_tarjeta):
+    """Se elige el deseo, se llena solo, y con vales no mueve el cierre."""
+    vales = CatalogosService().crear_cuenta("Vales despensa", "Vales")
+    PatrimonioService().verificar_saldo(vales, date.today().replace(day=1), 1_000.0)
+    DeseosService().agregar("Botas", 700.0)
+    prueba = _pagina()
+    antes = _cierre(prueba)
+
+    mes = f"{date.today():%Y-%m}"
+    prueba.segmented_control(key=f"gasto_planeado_origen_{mes}").set_value(
+        "Deseo"
+    ).run()
+    cuenta = next(s for s in prueba.selectbox if s.label == "Con qué lo pagas")
+    cuenta.set_value(next(o for o in cuenta.options if "Vales" in o))
+    next(b for b in prueba.button if b.label == "Agregar al plan").click().run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+    fila = PagosService().gastos_planeados().iloc[0]
+    assert (fila["concepto"], fila["monto"], fila["cuenta_id"]) == ("Botas", 700, vales)
+    assert _cierre(prueba) == antes
+    assert any("Sale de tus vales" in c.value for c in prueba.caption)
+
+    # Marcarla no la tacha: abre su registro, con la cuenta ya puesta.
+    next(c for c in prueba.checkbox if c.label == "Botas").check().run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+    assert not DeseosService().listar().empty
+    pagaste = next(s for s in prueba.selectbox if s.label == "Con qué pagaste")
+    assert pagaste.value == "Vales despensa"
+
+    registro = _registro(
+        next(c for c in _claves_del_mes() if c.startswith("planeado:"))
+    )
+    next(s for s in registro.selectbox if s.label == "Categoría").set_value(
+        "Compras"
+    ).run()
+    next(b for b in registro.button if b.label == "Registrar").click().run()
+
+    assert DeseosService().listar().empty
+    (movimiento,) = MovimientosService().buscar(texto="Botas").itertuples()
+    assert (movimiento.monto, movimiento.cuenta) == (700.0, "Vales despensa")
+    assert movimiento.etiquetas == "planeado, deseos"
+    prueba = _pagina()
+    assert any(c.label == "~~Botas~~" and c.disabled for c in prueba.checkbox)
+
+
+def test_una_compra_ya_registrada_solo_se_tacha(con_tarjeta):
+    PagosService().planear_gasto(date.today(), "Silla", 100.0, date.today())
+    abierta = _pagina()
+    next(c for c in abierta.checkbox if c.label == "Silla").check().run()
+    assert not next(c for c in abierta.checkbox if c.label == "Silla").value
+
+    registro = _registro(
+        next(c for c in _claves_del_mes() if c.startswith("planeado:"))
+    )
+    assert next(b for b in registro.button if b.label == "Registrar").disabled
+    next(b for b in registro.button if b.label == "Ya estaba registrado").click().run()
+    assert not registro.exception, [str(e) for e in registro.exception]
+    prueba = _pagina()
+    assert any(c.label == "~~Silla~~" and not c.disabled for c in prueba.checkbox)
+
+    # La página que ya estaba abierta también la enseña marcada, y se quita.
+    abierta.run()
+    casilla = next(c for c in abierta.checkbox if c.label == "~~Silla~~")
+    assert casilla.value
+    casilla.uncheck().run()
+    assert not next(c for c in abierta.checkbox if c.label == "Silla").value
+    assert MovimientosService().buscar(texto="Silla").empty
+
+
+def test_la_lista_del_super_se_elige_con_su_total(con_tarjeta):
+    ComprasService().guardar_lista(
+        "Quincena", [{"nombre": "Leche", "cantidad": 2, "precio": 30}]
+    )
+    prueba = _pagina()
+    mes = f"{date.today():%Y-%m}"
+    prueba.segmented_control(key=f"gasto_planeado_origen_{mes}").set_value(
+        "Lista del súper"
+    ).run()
+    next(b for b in prueba.button if b.label == "Agregar al plan").click().run()
+    assert not prueba.exception, [str(e) for e in prueba.exception]
+
+    fila = PagosService().gastos_planeados().iloc[0]
+    assert (fila["concepto"], fila["monto"]) == ("Quincena", 60.0)
+    assert fila["fecha"] == date.today()

@@ -12,6 +12,7 @@ from finanzas.application.services.pagos_service import (
     DIA_ABONO_RETIRO,
     DIA_LIMITE_RETIRO,
     VistaDelPlan,
+    es_compra_planeada,
     es_de_deuda,
 )
 from finanzas.domain.enums import EstadoPago
@@ -29,14 +30,16 @@ from finanzas.domain.plan import (
 # Cada mes trae sus renglones ya acomodados —lo que quedó del
 # mes anterior, lo pendiente y lo hecho— con las mismas reglas
 # que `application/app/plan_de_pagos.py`. Cada renglón dice qué
-# hace su casilla: marcar como pagado, desmarcarlo, o registrar
-# el traspaso si es una deuda o un retiro, que no se marcan solos.
+# hace su casilla: marcar como pagado, desmarcarlo, registrar el
+# traspaso si es una deuda o un retiro, que no se marcan solos, o
+# registrar el gasto si es una compra planeada o un gasto fijo.
 # ═══════════════════════════════════════════════════════════
 
 Datos = dict[str, Any]
 
 ANTERIOR, PENDIENTE, HECHO = "anterior", "pendiente", "hecho"
 MARCAR, DESMARCAR, TRASPASO, NINGUNA = "marcar", "desmarcar", "traspaso", "ninguna"
+REGISTRAR = "registrar"
 
 
 def primer_dia(hoy: date) -> date:
@@ -98,6 +101,7 @@ def _renglon(
         "decidido_a_mano": False,
         "parte": None,
         "traspaso": None,
+        "registro": None,
     }
     return base | extra
 
@@ -108,8 +112,27 @@ def _de_resolucion(
     siguiente: str,
     en_curso: bool,
     decidido: tuple[str, float | None] | None,
+    registro: Datos | None,
+    registrado: date | None,
 ) -> Datos:
+    """
+    Un concepto del plan como renglón.
+
+    `registro` trae con qué se abre el suyo, si marcarlo lo registra, y
+    `registrado`, qué día se pagó si ya se registró desde aquí.
+    """
     o = r.obligacion
+    if registrado is not None:
+        return _renglon(
+            o.clave,
+            o.concepto,
+            o.monto,
+            f"{o.origen} · registrado el {registrado:%d/%m}",
+            HECHO,
+            NINGUNA,
+            clave=o.clave,
+            decision=str(Decision.PAGADO),
+        )
     if r.ya_pagado:
         return _renglon(
             o.clave,
@@ -124,7 +147,22 @@ def _de_resolucion(
 
     detalle = [o.origen]
     if o.vence is not None:
-        detalle.append(f"vence {o.vence:%d/%m}")
+        cuando = "el" if es_compra_planeada(o.clave) else "vence"
+        detalle.append(f"{cuando} {o.vence:%d/%m}")
+    if r.aparte:
+        # Se compra este mes sin su efectivo: sólo se tacha. Pagar una
+        # parte o posponerla no aplica; para eso se cambia la compra.
+        return _renglon(
+            o.clave,
+            o.concepto,
+            o.monto,
+            " · ".join([*detalle, o.aparte]),
+            PENDIENTE,
+            REGISTRAR if registro else MARCAR,
+            clave=o.clave,
+            razon=r.razon,
+            registro=registro,
+        )
     if o.arrastrada:
         detalle.append("viene del mes anterior")
     if destino := _destino(r, siguiente):
@@ -137,7 +175,7 @@ def _de_resolucion(
     if actual not in opciones:
         actual = str(Decision.PAGAR)
 
-    accion, traspaso = MARCAR, None
+    accion, traspaso = REGISTRAR if registro else MARCAR, None
     if es_de_deuda(o.clave):
         # Una deuda no se marca: baja con el traspaso que se registra, y
         # eso sólo puede pasar en el mes que corre.
@@ -165,6 +203,7 @@ def _de_resolucion(
         decidido_a_mano=r.manual,
         parte=round(min(float(parte), float(o.monto)), 2),
         traspaso=traspaso,
+        registro=registro,
     )
 
 
@@ -257,10 +296,20 @@ def _mes(
     en_curso = es_en_curso(vista, m.mes, hoy)
     siguiente = nombre_mes(mes_siguiente(m.mes))
     decisiones = pagos.decisiones(m.mes)
+    por_registrar = servicios.compras.por_registrar(
+        r.obligacion.clave for r in m.resoluciones
+    )
+    registrados = pagos.registrados()
 
     renglones = [
         _de_resolucion(
-            r, m.mes, siguiente, en_curso, decisiones.get(r.obligacion.clave)
+            r,
+            m.mes,
+            siguiente,
+            en_curso,
+            decisiones.get(r.obligacion.clave),
+            por_registrar.get(r.obligacion.clave),
+            registrados.get(r.obligacion.clave),
         )
         for r in m.resoluciones
     ]
@@ -290,6 +339,9 @@ def _mes(
             }
         )
 
+    # Lo ya registrado no se cambia ni se quita aquí: es un movimiento.
+    planeados = pagos.gastos_planeados(m.mes)
+    planeados = planeados[planeados["movimiento_id"].isna()]
     return {
         "mes": f"{m.mes:%Y-%m}",
         "nombre": nombre_mes(m.mes),
@@ -312,7 +364,8 @@ def _mes(
             for f in fondos.itertuples()
         ],
         "gastos_planeados": filas(
-            pagos.gastos_planeados(m.mes), ["id", "concepto", "monto"]
+            planeados,
+            ["id", "concepto", "monto", "fecha", "cuenta_id", "cuenta", "origen"],
         ),
         "resumen": {
             "empiezas": m.efectivo_inicial,
@@ -349,6 +402,22 @@ def armar_plan(servicios: Servicios, anio: int, hoy: date) -> Datos:
         "flujo": filas(flujo),
         "dia_en_rojo": filas(en_rojo.head(1))[0] if not en_rojo.empty else None,
         "cierre": cierre,
+    }
+
+
+def opciones_de_compra(servicios: Servicios, hoy: date) -> Datos:
+    """Las listas del súper, los deseos y las cosas de proyectos, y las cuentas."""
+    compras = servicios.compras
+    return {
+        "listas": compras.listas(),
+        "deseos": filas(
+            compras.por_comprar(hoy), ["id", "nombre", "costo", "proyecto"]
+        ),
+        "cuentas": filas(
+            compras.cuentas(hoy), ["cuenta_id", "cuenta", "tipo", "saldo"]
+        ),
+        "cuenta_del_super": compras.cuenta_sugerida(del_super=True, hoy=hoy),
+        "cuenta_de_siempre": compras.cuenta_sugerida(del_super=False, hoy=hoy),
     }
 
 
@@ -391,6 +460,8 @@ def decidir(
         raise ValueError("Ese concepto ya no está en el plan. Actualiza la lista.")
 
     obligacion = resolucion.obligacion
+    if resolucion.aparte and decision != Decision.PAGADO:
+        raise ValueError("Esta compra no usa el efectivo del mes: cambia su fecha.")
     if decision == Decision.POSPONER and not obligacion.puede_posponerse(
         fin_de_mes(mes)
     ):

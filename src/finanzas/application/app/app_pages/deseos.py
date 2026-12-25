@@ -146,6 +146,8 @@ with lista_tab:
                     if fila.categoria:
                         pie += f" · {fila.categoria}"
                     pie += f" · {int(fila.dias_en_lista)} días en la lista"
+                    if fila.planeado_para == fila.planeado_para:
+                        pie += f" · en el plan para el {fila.planeado_para:%d/%m/%Y}"
                     st.caption(pie)
 
                 with cabecera[1]:

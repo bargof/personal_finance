@@ -9,9 +9,7 @@ struct InicioView: View {
     var body: some View {
         NavigationStack {
             Cargador<Inicio, _>(ruta: "inicio") { datos in
-                Text(Fecha.dia(datos.hoy) == "Hoy" ? datos.mes.capitalizandoInicial : Fecha.dia(datos.hoy))
-                    .font(.subheadline).foregroundStyle(Tema.tenue)
-                CifrasView(cifras: datos.cifras)
+                Portada(datos: datos)
                 ForEach(datos.avisos, id: \.self) { AvisoView(aviso: $0) }
 
                 Rotulo("Tus cuentas hoy")
@@ -52,7 +50,9 @@ struct InicioView: View {
                     }
                 }
             }
-            .navigationTitle("¿Cómo voy?")
+            .navigationTitle("Inicio")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
             .toolbar { BotonRegistrar { capturando = true } }
         }
         .sheet(isPresented: $capturando) { CapturaView() }

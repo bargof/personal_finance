@@ -86,6 +86,7 @@ def _tabla_del_plan(plan_mes: MesDelPlan) -> None:
                     "pospones": r.pospuesto,
                 }
                 for r in plan_mes.resoluciones
+                if not r.aparte
             ],
             columns=["concepto", "monto", "pagas", "pospones"],
         ),

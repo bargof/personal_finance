@@ -99,12 +99,20 @@ CREATE TABLE IF NOT EXISTS plan_simulados (
 );
 
 -- Un gasto que sólo existe en el plan, para ver cómo quedaría: una
--- descripción y un monto en un mes. Nunca se registra como movimiento.
+-- descripción y un monto en un mes. Al comprarlo se registra, y
+-- `movimiento_id` dice con cuál: si ese se borra, vuelve a estar pendiente.
+-- Puede decir qué día se piensa hacer, con qué cuenta se va a pagar y de
+-- dónde salió: un deseo, algo de un proyecto o una lista del súper.
 CREATE TABLE IF NOT EXISTS plan_gastos (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     mes       TEXT    NOT NULL,
     concepto  TEXT    NOT NULL,
-    monto     REAL    NOT NULL CHECK (monto > 0)
+    monto     REAL    NOT NULL CHECK (monto > 0),
+    fecha     TEXT,
+    cuenta_id INTEGER REFERENCES cuentas(id) ON DELETE SET NULL,
+    deseo_id  INTEGER REFERENCES deseos(id) ON DELETE SET NULL,
+    lista_id  INTEGER REFERENCES listas_super(id) ON DELETE SET NULL,
+    movimiento_id INTEGER REFERENCES movimientos(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS plan_pagos (
@@ -117,6 +125,13 @@ CREATE TABLE IF NOT EXISTS plan_pagos (
     -- el mes en curso: si después baja porque se pagó, eso ya cuenta.
     base     REAL,
     PRIMARY KEY (mes, clave)
+);
+
+-- Con qué movimiento se registró un cargo fijo desde el plan. Si el
+-- movimiento se borra, el cargo vuelve a estar pendiente.
+CREATE TABLE IF NOT EXISTS plan_registros (
+    clave         TEXT    PRIMARY KEY,
+    movimiento_id INTEGER NOT NULL REFERENCES movimientos(id) ON DELETE CASCADE
 );
 
 -- Lo que entra cada mes aunque todavía no se registre: la nómina en sus
@@ -388,11 +403,37 @@ CREATE TABLE IF NOT EXISTS deseos (
     notas        TEXT    NOT NULL DEFAULT '',
     -- Cuándo se compró. Nulo significa que sigue en la lista.
     comprado_en  TEXT,
-    creado_en    TEXT    NOT NULL DEFAULT (datetime('now'))
+    creado_en    TEXT    NOT NULL DEFAULT (datetime('now')),
+    -- Para qué proyecto es, por nombre, como en los movimientos. Vacío:
+    -- es un deseo suelto. Con proyecto, se ve en él y no en la lista.
+    proyecto     TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS ix_deseos_pendientes
     ON deseos(comprado_en) WHERE comprado_en IS NULL;
+
+-- ── Listas del súper ─────────────────────────────────────
+--
+-- Plantillas: lo que se compra siempre, con lo que suele costar. Al
+-- planear una compra se elige una y su total es el monto; la lista queda
+-- igual para la próxima vez.
+
+CREATE TABLE IF NOT EXISTS listas_super (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT    NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS lista_super_articulos (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    lista_id INTEGER NOT NULL REFERENCES listas_super(id) ON DELETE CASCADE,
+    nombre   TEXT    NOT NULL,
+    cantidad REAL    NOT NULL DEFAULT 1 CHECK (cantidad > 0),
+    precio   REAL    NOT NULL DEFAULT 0 CHECK (precio >= 0),
+    orden    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS ix_lista_super_articulos
+    ON lista_super_articulos(lista_id);
 
 -- ── Importación en curso ─────────────────────────────────
 --
@@ -633,13 +674,23 @@ SELECT
     CASE
         WHEN COALESCE(p.presupuesto, 0) > 0
         THEN p.presupuesto - COALESCE(totales.gasto, 0)
-    END                              AS disponible
+    END                              AS disponible,
+    -- Lo que cuestan las cosas del proyecto que faltan por comprar.
+    COALESCE(cosas.por_comprar, 0)   AS por_comprar
 FROM (
     SELECT nombre AS proyecto FROM proyectos
     UNION
     SELECT DISTINCT TRIM(proyecto) FROM movimientos WHERE TRIM(proyecto) <> ''
+    UNION
+    SELECT DISTINCT proyecto FROM deseos WHERE proyecto <> ''
 ) AS nombres
 LEFT JOIN proyectos p ON p.nombre = nombres.proyecto
+LEFT JOIN (
+    SELECT proyecto, SUM(costo) AS por_comprar
+    FROM deseos
+    WHERE proyecto <> '' AND comprado_en IS NULL
+    GROUP BY proyecto
+) AS cosas ON cosas.proyecto = nombres.proyecto
 LEFT JOIN (
     SELECT
         TRIM(m.proyecto)                      AS proyecto,
@@ -768,7 +819,13 @@ SELECT
     d.comprado_en,
     CASE WHEN d.comprado_en IS NULL THEN 0 ELSE 1 END AS comprado,
     d.creado_en,
-    CAST(julianday('now') - julianday(d.creado_en) AS INTEGER) AS dias_en_lista
+    CAST(julianday('now') - julianday(d.creado_en) AS INTEGER) AS dias_en_lista,
+    d.proyecto,
+    -- Para cuándo está en el plan de pagos; nulo si no se ha planeado.
+    (
+        SELECT MAX(COALESCE(g.fecha, g.mes || '-01'))
+        FROM plan_gastos g WHERE g.deseo_id = d.id
+    )                        AS planeado_para
 FROM deseos d
 LEFT JOIN categorias c ON c.id = d.categoria_id;
 
@@ -869,6 +926,24 @@ _COLUMNAS_NUEVAS: tuple[tuple[str, str, str], ...] = (
     ),
     ("suscripciones", "posponer_hasta", "TEXT"),
     ("plan_pagos", "base", "REAL"),
+    ("plan_gastos", "fecha", "TEXT"),
+    (
+        "plan_gastos",
+        "cuenta_id",
+        "INTEGER REFERENCES cuentas(id) ON DELETE SET NULL",
+    ),
+    ("plan_gastos", "deseo_id", "INTEGER REFERENCES deseos(id) ON DELETE SET NULL"),
+    (
+        "plan_gastos",
+        "lista_id",
+        "INTEGER REFERENCES listas_super(id) ON DELETE SET NULL",
+    ),
+    (
+        "plan_gastos",
+        "movimiento_id",
+        "INTEGER REFERENCES movimientos(id) ON DELETE SET NULL",
+    ),
+    ("deseos", "proyecto", "TEXT NOT NULL DEFAULT ''"),
 )
 
 #: Columnas que cambiaron de nombre porque cambiaron de significado.

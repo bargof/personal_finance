@@ -121,9 +121,48 @@ class Retiro(Entrada):
     monto: float = Field(ge=0)
 
 
-class GastoPlaneado(Entrada):
+class CambioDeGasto(Entrada):
+    """Lo que se puede cambiar de algo planeado; la fecha manda sobre el mes."""
+
     concepto: str = Field(min_length=1, max_length=200)
     monto: float = Field(gt=0)
+    fecha: date | None = None
+    cuenta_id: int | None = None
+
+
+class GastoPlaneado(CambioDeGasto):
+    """Una compra por planear, y de qué deseo o lista del súper salió."""
+
+    deseo_id: int | None = None
+    lista_id: int | None = None
+
+
+class PagoHecho(Entrada):
+    """Cómo fue de verdad una compra o un gasto fijo del plan."""
+
+    clave: str = Field(pattern=r"^(planeado:\d+|fijo:\d+:(\d{4}-\d\d-\d\d|None))$")
+    monto: float = Field(gt=0)
+    fecha: date
+    cuenta_id: int
+    categoria_id: int
+    necesidad: Necesidad = Necesidad.ESENCIAL
+
+
+class Articulo(Entrada):
+    nombre: str = Field(min_length=1, max_length=200)
+    cantidad: float = Field(default=1.0, gt=0)
+    precio: float = Field(default=0.0, ge=0)
+
+
+class ListaDelSuper(Entrada):
+    nombre: str = Field(min_length=1, max_length=80)
+    articulos: list[Articulo] = Field(default_factory=list, max_length=300)
+
+
+class ProyectoNuevo(Entrada):
+    nombre: str = Field(min_length=1, max_length=80)
+    descripcion: str = Texto
+    presupuesto: float = Field(default=0.0, ge=0)
 
 
 class SaldoVerificado(Entrada):
@@ -155,6 +194,8 @@ class DeseoNuevo(Entrada):
     prioridad: Prioridad = Prioridad.MEDIA
     enlace: str = Field(default="", max_length=2000)
     notas: str = Texto
+    #: Para qué proyecto es; vacío, va a la lista de deseos.
+    proyecto: str = Field(default="", max_length=80)
 
 
 class Comprado(Entrada):

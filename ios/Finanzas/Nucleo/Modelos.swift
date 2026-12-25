@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 // Lo que manda la API (`src/finanzas/api`), con los nombres en camelCase.
 
@@ -60,6 +60,15 @@ struct Movimiento: Decodable, Identifiable, Hashable {
         case "Gasto": "arrow.up.right"
         case "Transferencia": "arrow.left.arrow.right"
         default: "leaf"
+        }
+    }
+
+    var color: Color {
+        switch tipo {
+        case "Ingreso": Tema.menta
+        case "Gasto": Tema.durazno
+        case "Transferencia": Tema.cielo
+        default: Tema.lavanda
         }
     }
 }
@@ -142,6 +151,8 @@ struct Deseo: Decodable, Identifiable {
     let queda: Double
     let motivo: String
     let seguro: Bool
+    /// Para cuándo está en el plan; vacío si no se ha planeado.
+    let planeadoPara: String?
 }
 
 struct Compras: Decodable {
@@ -168,7 +179,30 @@ struct Proyecto: Decodable, Identifiable {
     let presupuesto, gasto, disponible, pctUsado: Double?
     let activo: Bool?
     let movimientos: Int
+    let porComprar: Double?
+    let cosas: [Cosa]?
     var id: String { proyecto }
+}
+
+/// Algo que un proyecto necesita y se compra una vez.
+struct Cosa: Decodable, Identifiable, Hashable {
+    let id: Int
+    let nombre: String
+    let costo: Double
+    let enlace, compradoEn, planeadoPara: String?
+}
+
+struct Articulo: Decodable, Hashable {
+    let nombre: String
+    let cantidad, precio: Double
+}
+
+/// Una lista del súper: plantilla con lo de siempre y lo que suele costar.
+struct ListaSuper: Decodable, Identifiable, Hashable {
+    let id: Int
+    let nombre: String
+    let total: Double
+    let articulos: [Articulo]
 }
 
 struct Balance: Decodable {
@@ -193,6 +227,15 @@ struct TraspasoPedido: Decodable, Hashable {
     let descripcion: String
 }
 
+/// Lo que ya se sabe de una compra o un gasto fijo, para abrir su registro.
+struct RegistroPedido: Decodable, Hashable {
+    let clave: String
+    let monto: Double
+    let cuentaId, categoriaId: Int?
+    let necesidad, etiquetas: String
+    var esCompra: Bool { clave.hasPrefix("planeado:") }
+}
+
 struct RenglonPlan: Decodable, Identifiable, Hashable {
     let id: String
     let clave: String?
@@ -204,6 +247,7 @@ struct RenglonPlan: Decodable, Identifiable, Hashable {
     let decididoAMano: Bool
     let parte: Double?
     let traspaso: TraspasoPedido?
+    let registro: RegistroPedido?
 
     var hecho: Bool { seccion == "hecho" }
 }
@@ -221,6 +265,36 @@ struct GastoPlaneado: Decodable, Identifiable, Hashable {
     let id: Int
     let concepto: String
     let monto: Double
+    let fecha: String?
+    let cuentaId: Int?
+    let cuenta, origen: String?
+
+    var detalle: String {
+        [origen ?? "Gasto planeado", fecha.map { "el \(Fecha.corta($0))" } ?? "", cuenta.map { "con \($0)" } ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// Un deseo o algo de un proyecto que todavía no está en el plan.
+struct PorComprar: Decodable, Identifiable, Hashable {
+    let id: Int
+    let nombre: String
+    let costo: Double
+    let proyecto: String
+}
+
+struct CuentaDeCompra: Decodable, Identifiable, Hashable {
+    let cuentaId: Int
+    let cuenta, tipo: String
+    let saldo: Double
+    var id: Int { cuentaId }
+}
+
+struct OpcionesDeCompra: Decodable {
+    let listas: [ListaSuper]
+    let deseos: [PorComprar]
+    let cuentas: [CuentaDeCompra]
+    let cuentaDelSuper, cuentaDeSiempre: Int?
 }
 
 struct ResumenMes: Decodable, Hashable {

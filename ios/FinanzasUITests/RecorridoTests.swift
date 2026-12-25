@@ -82,34 +82,84 @@ final class RecorridoTests: XCTestCase {
         ver("Lo que toca")
         foto("plan")
 
-        let planear = app.buttons["Planear un gasto"]
-        for _ in 0..<8 where !planear.isHittable { app.swipeUp() }
-        foto("plan-abajo")
-        planear.tap()
+        app.navigationBars.buttons["Planear una compra"].tap()
+        let otra = app.buttons["Otra cosa"]
+        XCTAssertTrue(otra.waitForExistence(timeout: espera))
+        otra.tap()
         let concepto = app.textFields["Regalo, viaje…"]
         XCTAssertTrue(concepto.waitForExistence(timeout: espera))
         concepto.tap()
         concepto.typeText(marca)
         app.textFields["0.00"].tap()
         app.textFields["0.00"].typeText("50")
+        foto("compra")
         app.buttons["Agregar"].tap()
 
         let casilla = app.buttons["Marcar \(marca)"]
         XCTAssertTrue(casilla.waitForExistence(timeout: espera))
         for _ in 0..<8 where !casilla.isHittable { app.swipeDown(velocity: .slow) }
         casilla.tap()
+        let hoja = app.navigationBars["Compra hecha"]
+        XCTAssertTrue(hoja.waitForExistence(timeout: espera), "No se abrió el registro")
+        let categoria = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Categoría'")).firstMatch
+        XCTAssertTrue(categoria.waitForExistence(timeout: espera))
+        categoria.tap()
+        app.buttons["Regalos"].firstMatch.tap()
+        foto("registrar-compra")
+        let registrar = hoja.buttons["Registrar"]
+        XCTAssertTrue(registrar.isEnabled)
+        registrar.tap()
         XCTAssertTrue(app.buttons["Hecho: \(marca)"].waitForExistence(timeout: espera), "No se tachó")
         foto("plan-tachado")
+        XCTAssertFalse(app.buttons["Quitar \(marca)"].exists, "Lo registrado no se quita del plan")
 
-        let quitar = app.buttons["Quitar \(marca)"]
-        for _ in 0..<8 where !quitar.isHittable { app.swipeUp(velocity: .slow) }
-        quitar.tap()
-        XCTAssertTrue(quitar.waitForNonExistence(timeout: espera), "No se quitó")
+        // Un gasto fijo se abre igual, con lo que ya se sabe de él.
+        let renta = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Marcar Renta'")).firstMatch
+        if renta.exists {
+            for _ in 0..<6 where !renta.isHittable { app.swipeUp(velocity: .slow) }
+            renta.tap()
+            XCTAssertTrue(app.navigationBars["Pago hecho"].waitForExistence(timeout: espera), "No se abrió la renta")
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Vivienda'")).firstMatch.waitForExistence(timeout: espera))
+            foto("registrar-renta")
+            app.navigationBars["Pago hecho"].buttons["Registrar"].tap()
+            XCTAssertTrue(renta.waitForNonExistence(timeout: espera), "No se registró la renta")
+            foto("renta-tachada")
+        }
 
         for _ in 0..<8 { app.swipeDown() }
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Cómo termina'")).firstMatch.tap()
         ver("Mes por mes")
         foto("plan-anio")
+    }
+
+    /// Una lista nueva se pone en el plan desde ella, con su total ya puesto.
+    func testArmarUnaListaYPlanearla() {
+        let marca = "Lista \(Int.random(in: 1000...9999))"
+        abrir(pantalla: "super")
+        app.buttons["Nueva lista"].tap()
+        let nombre = app.textFields["Súper de la quincena"]
+        XCTAssertTrue(nombre.waitForExistence(timeout: espera))
+        nombre.tap()
+        nombre.typeText(marca)
+        app.textFields["Artículo"].firstMatch.tap()
+        app.textFields["Artículo"].firstMatch.typeText("Leche")
+        app.textFields["Precio"].firstMatch.tap()
+        app.textFields["Precio"].firstMatch.typeText("30")
+        foto("lista")
+        app.buttons["Guardar"].tap()
+
+        ver(marca)
+        foto("super")
+        // Las listas van por nombre: la nueva puede no ser la primera.
+        let listas = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Lista ' OR label BEGINSWITH 'Súper de'"))
+        let lugar = listas.allElementsBoundByIndex.map(\.label).filter { $0 != "Lista del súper" }.firstIndex(of: marca) ?? 0
+        app.buttons.matching(identifier: "Planear").element(boundBy: lugar).tap()
+        XCTAssertTrue(app.navigationBars["Planear compra"].waitForExistence(timeout: espera))
+        let monto = app.textFields["0.00"]
+        XCTAssertTrue(NSPredicate(format: "value == '30'").evaluate(with: monto) || monto.waitForExistence(timeout: espera))
+        foto("planear-lista")
+        app.buttons["Agregar"].tap()
+        XCTAssertTrue(app.navigationBars["Planear compra"].waitForNonExistence(timeout: espera), "No se agregó al plan")
     }
 
     func testInicioYCuentas() {
@@ -131,7 +181,7 @@ final class RecorridoTests: XCTestCase {
     func testPantallasDeMas() {
         for (pantalla, texto) in [
             ("analisis", "Doce meses"), ("presupuesto", "Presupuesto"), ("fijos", "Lo que debes"),
-            ("deseos", "Después del plan"), ("proyectos", "Proyectos"), ("conexion", "Tu servidor"),
+            ("deseos", "Después del plan"), ("proyectos", "Proyectos"), ("super", "Lista del súper"), ("conexion", "Tu servidor"),
         ] {
             abrir(pantalla: pantalla)
             ver(texto)

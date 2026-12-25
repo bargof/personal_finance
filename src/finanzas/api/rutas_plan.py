@@ -6,7 +6,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Path, Query, status
 
 from finanzas.api import plan
-from finanzas.api.esquemas import DecisionDelPlan, GastoPlaneado, Retiro
+from finanzas.api.esquemas import (
+    CambioDeGasto,
+    DecisionDelPlan,
+    GastoPlaneado,
+    PagoHecho,
+    Retiro,
+)
+from finanzas.api.rutas_movimientos import Clave, recientes
 from finanzas.api.servicios import obtener_servicios
 
 rutas = APIRouter(prefix="/plan", tags=["plan"])
@@ -30,6 +37,12 @@ def ver(anio: Annotated[int | None, Query(ge=2000, le=2100)] = None) -> dict[str
     # Más allá del año siguiente el plan no llega, en la web tampoco.
     elegido = min(max(anio or hoy.year, hoy.year - 1), hoy.year + 1)
     return plan.armar_plan(obtener_servicios(), elegido, hoy)
+
+
+@rutas.get("/opciones")
+def opciones() -> dict[str, Any]:
+    """Qué se puede poner en el plan y con qué cuentas se puede pagar."""
+    return plan.opciones_de_compra(obtener_servicios(), date.today())
 
 
 @rutas.put("/{mes}/decision")
@@ -65,9 +78,26 @@ def simular_retiro(mes: Mes, datos: Retiro) -> dict[str, Any]:
 @rutas.post("/{mes}/gastos", status_code=status.HTTP_201_CREATED)
 def planear_gasto(mes: Mes, datos: GastoPlaneado) -> dict[str, Any]:
     """Agrega al plan un gasto que todavía no se hace; no se registra."""
-    obtener_servicios().pagos.planear_gasto(
-        _primer_dia(mes), datos.concepto, datos.monto
+    obtener_servicios().pagos.planear_gasto(_primer_dia(mes), **datos.model_dump())
+    return _plan_de(mes)
+
+
+@rutas.put("/{mes}/gastos/{gasto_id}")
+def cambiar_gasto(mes: Mes, gasto_id: int, datos: CambioDeGasto) -> dict[str, Any]:
+    """Cambia la fecha, la cuenta o el monto de algo que ya está en el plan."""
+    obtener_servicios().pagos.cambiar_gasto_planeado(
+        gasto_id, _primer_dia(mes), **datos.model_dump()
     )
+    return _plan_de(mes)
+
+
+@rutas.post("/{mes}/registro", status_code=status.HTTP_201_CREATED)
+def registrar(mes: Mes, datos: PagoHecho, clave: Clave = None) -> dict[str, Any]:
+    """Registra como gasto una compra o un gasto fijo del plan, y lo tacha."""
+    with recientes.candado:
+        if recientes.buscar(clave) is None:
+            movimiento_id = obtener_servicios().compras.registrar(**datos.model_dump())
+            recientes.anotar(clave, movimiento_id)
     return _plan_de(mes)
 
 

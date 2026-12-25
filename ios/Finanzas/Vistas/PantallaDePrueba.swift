@@ -17,6 +17,7 @@ struct PantallaDePrueba: View {
                 case "metas": MetasView()
                 case "deseos": DeseosView()
                 case "proyectos": ProyectosView()
+                case "super": SuperView()
                 default: ConexionView()
                 }
             }

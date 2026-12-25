@@ -91,6 +91,7 @@ SECCIONES = (
             ("metas.py", "Metas", "flag"),
             ("proyectos.py", "Proyectos", "folder_special"),
             ("deseos.py", "Lista de deseos", "favorite"),
+            ("super.py", "Lista del súper", "shopping_cart"),
         ),
     ),
     Seccion(

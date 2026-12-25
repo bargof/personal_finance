@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: Piezas
 
-/// Un panel plano con borde fino, como los de la web.
+/// Un panel de vidrio: la pieza con que se arma casi todo.
 struct Panel<Contenido: View>: View {
     var relleno: CGFloat = 14
     @ViewBuilder let contenido: Contenido
@@ -11,8 +11,7 @@ struct Panel<Contenido: View>: View {
         VStack(alignment: .leading, spacing: 0) { contenido }
             .padding(relleno)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tema.panel, in: .rect(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tema.borde))
+            .vidrio()
     }
 }
 
@@ -37,7 +36,7 @@ struct Rotulo: View {
 }
 
 struct Separador: View {
-    var body: some View { Rectangle().fill(Tema.borde).frame(height: 1) }
+    var body: some View { Rectangle().fill(Tema.borde).frame(height: 0.75) }
 }
 
 /// Concepto a la izquierda, monto a la derecha y una línea gris debajo.
@@ -74,7 +73,8 @@ struct Barra: View {
         GeometryReader { marco in
             ZStack(alignment: .leading) {
                 Capsule().fill(Tema.realce)
-                Capsule().fill(color).frame(width: marco.size.width * min(max(avance, 0), 1))
+                Capsule().fill(LinearGradient(colors: [color.opacity(0.65), color], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: marco.size.width * min(max(avance, 0), 1))
             }
         }
         .frame(height: 6)
@@ -100,7 +100,24 @@ struct AvisoView: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(estilo.1.opacity(0.12), in: .rect(cornerRadius: 10))
+        .background(estilo.1.opacity(0.08), in: .rect(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(estilo.1.opacity(0.22), lineWidth: 0.75))
+    }
+}
+
+/// Un icono en su cuadrito de color tenue: el detalle que distingue.
+struct Insignia: View {
+    let simbolo: String
+    var color = Tema.acento
+    var lado: CGFloat = 32
+
+    var body: some View {
+        Image(systemName: simbolo)
+            .font(.system(size: lado * 0.42, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: lado, height: lado)
+            .background(color.opacity(0.13), in: .rect(cornerRadius: lado * 0.31, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -119,8 +136,9 @@ struct Fichas<Valor: Hashable>: View {
                             .font(.subheadline.weight(activa ? .semibold : .regular))
                             .padding(.horizontal, 14).frame(minHeight: 36)
                             .foregroundStyle(activa ? .white : Tema.tinta)
-                            .background(activa ? Tema.boton : Tema.realce, in: .capsule)
+                            .contentShape(.capsule)
                             .buttonStyle(.plain)
+                            .pastilla(activa: activa)
                             .accessibilityAddTraits(activa ? .isSelected : [])
                             .id(opcion.valor)
                     }
@@ -154,12 +172,7 @@ struct FilaMovimiento: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: movimiento.icono)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(entra ? Tema.bueno : Tema.tenue)
-                .frame(width: 30, height: 30)
-                .background(Tema.realce, in: .rect(cornerRadius: 7))
-                .accessibilityHidden(true)
+            Insignia(simbolo: movimiento.icono, color: entra ? Tema.menta : movimiento.color)
             VStack(alignment: .leading, spacing: 2) {
                 Text(movimiento.titulo).lineLimit(1)
                 Text(detalle).font(.caption).foregroundStyle(Tema.tenue).lineLimit(1)
@@ -213,7 +226,7 @@ struct Cargador<T: Decodable, Contenido: View>: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 24)
         }
-        .background(Tema.fondo)
+        .fondoDeApp()
         .refreshable { await Task { await cargar() }.value }
         .task(id: Pedido(ruta: ruta, parametros: parametros, version: servidor.version)) { await cargar() }
     }
@@ -269,7 +282,7 @@ struct Hoja<Contenido: View>: View {
         NavigationStack {
             Form { contenido.listRowBackground(Tema.panel) }
                 .scrollContentBackground(.hidden)
-                .background(Tema.fondo)
+                .fondoDeApp()
                 .navigationTitle(titulo)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

@@ -1,22 +1,92 @@
 import SwiftUI
 
-/// Los mismos colores que la web (`.streamlit/config.toml`): grises neutros,
-/// líneas finas y un solo acento azul.
+/// Vidrio sobre tinta: paneles translúcidos en un fondo casi negro.
+///
+/// El color va sólo en los detalles —un icono, una barra, un borde—. Lavanda
+/// es el acento de siempre; menta, durazno, cielo y rosa distinguen cosas de
+/// un vistazo, y nunca dicen solos algo que el texto no diga.
 enum Tema {
-    static let fondo = Color(hex: 0x1F1F1F)
-    static let panel = Color(hex: 0x181818)
-    static let realce = Color(hex: 0x2A2A2A)
-    static let borde = Color(hex: 0x2B2B2B)
-    static let tinta = Color(hex: 0xD4D4D4)
-    static let tenue = Color(hex: 0x9D9D9D)
-    static let acento = Color(hex: 0x3794FF)
-    static let boton = Color(hex: 0x0078D4)
-    static let bueno = Color(hex: 0x89D185)
-    static let aviso = Color(hex: 0xCCA700)
-    static let malo = Color(hex: 0xF85149)
+    static let fondo = Color(hex: 0x0D0E13)
+    /// Las capas son blanco translúcido, para que el fondo se asome.
+    static let panel = Color.white.opacity(0.055)
+    static let realce = Color.white.opacity(0.09)
+    static let borde = Color.white.opacity(0.08)
+    static let tinta = Color(hex: 0xE6E6EC)
+    static let tenue = Color(hex: 0xA0A1AE)
+
+    static let lavanda = Color(hex: 0xA99DFB)
+    static let menta = Color(hex: 0x7FD8BE)
+    static let durazno = Color(hex: 0xF3B08C)
+    static let cielo = Color(hex: 0x8CC4F2)
+    static let rosa = Color(hex: 0xE6A0C4)
+
+    static let acento = lavanda
+    /// Más oscuro que el acento: encima va texto blanco.
+    static let boton = Color(hex: 0x6A5BD6)
+    static let bueno = menta
+    static let aviso = Color(hex: 0xE9C46A)
+    static let malo = Color(hex: 0xF2788A)
     /// Series de gráfica, en orden fijo.
-    static let serie1 = Color(hex: 0x3794FF)
-    static let serie2 = Color(hex: 0xD18616)
+    static let serie1 = lavanda
+    static let serie2 = durazno
+}
+
+/// El fondo de toda la app: tinta con tres luces muy tenues arriba.
+///
+/// Es lo que hace que el vidrio parezca vidrio —sobre un color plano no se
+/// nota—. Está quieto a propósito: se mira a diario.
+struct Aurora: View {
+    /// La portada la lleva un poco más viva; el resto apenas se nota.
+    var intensidad = 1.0
+
+    var body: some View {
+        GeometryReader { marco in
+            let ancho = marco.size.width
+            ZStack {
+                Tema.fondo
+                luz(Tema.lavanda, 0.20, .init(x: 0.05, y: 0.0), ancho * 0.95)
+                luz(Tema.menta, 0.10, .init(x: 1.0, y: 0.16), ancho * 0.80)
+                luz(Tema.durazno, 0.07, .init(x: 0.25, y: 0.62), ancho * 0.90)
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+
+    private func luz(_ color: Color, _ opacidad: Double, _ centro: UnitPoint, _ radio: CGFloat) -> some View {
+        RadialGradient(
+            colors: [color.opacity(opacidad * intensidad), color.opacity(0)],
+            center: centro, startRadius: 0, endRadius: max(radio, 1)
+        )
+    }
+}
+
+extension View {
+    func fondoDeApp() -> some View { background { Aurora() } }
+
+    /// Una lámina de vidrio esmerilado con la orilla iluminada desde arriba.
+    func vidrio(radio: CGFloat = 20, brillo: Color = .white) -> some View {
+        background {
+            let forma = RoundedRectangle(cornerRadius: radio, style: .continuous)
+            forma.fill(.ultraThinMaterial).opacity(0.42)
+                .overlay(forma.fill(Tema.panel))
+                .overlay(forma.strokeBorder(
+                    LinearGradient(
+                        colors: [brillo.opacity(0.30), .white.opacity(0.06), .white.opacity(0.03)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ), lineWidth: 0.75
+                ))
+        }
+    }
+
+    /// Una pastilla que se toca: el vidrio del sistema donde lo hay.
+    @ViewBuilder func pastilla(activa: Bool) -> some View {
+        if #available(iOS 26, *) {
+            glassEffect(activa ? .regular.tint(Tema.boton.opacity(0.75)).interactive() : .regular.interactive(), in: .capsule)
+        } else {
+            background(activa ? AnyShapeStyle(Tema.boton) : AnyShapeStyle(.ultraThinMaterial), in: .capsule)
+        }
+    }
 }
 
 extension Color {

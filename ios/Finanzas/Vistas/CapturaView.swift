@@ -69,7 +69,7 @@ struct CapturaView: View {
                 } else { ProgressView() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Tema.fondo)
+            .fondoDeApp()
             .navigationTitle(movimiento == nil ? "Registrar" : "Corregir")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

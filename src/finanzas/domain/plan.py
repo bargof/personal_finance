@@ -68,6 +68,10 @@ class Obligacion:
     #: Quedó del mes anterior sin registro de pago: puede que ya se haya
     #: pagado y sólo falte registrarlo, así que se pregunta.
     del_mes_anterior: bool = False
+    #: Se compra este mes pero no con su efectivo —con vales, o con una
+    #: tarjeta que se paga otro mes—: por qué, dicho para el usuario. Está
+    #: en la lista para tacharla, y no toca el dinero del mes.
+    aparte: str = ""
 
     def puede_posponerse(self, fin_de_mes: date) -> bool:
         """Si este mes todavía se puede dejar para el siguiente."""
@@ -104,6 +108,11 @@ class Resolucion:
     #: Se marcó como ya pagado: no cuenta en nada de lo que se paga.
     ya_pagado: bool = False
 
+    @property
+    def aparte(self) -> bool:
+        """Si no usa el efectivo del mes: se compra con vales o con tarjeta."""
+        return bool(self.obligacion.aparte)
+
 
 @dataclass(slots=True)
 class MesDelPlan:
@@ -122,7 +131,9 @@ class MesDelPlan:
 
     @property
     def obligaciones(self) -> float:
-        return round(sum(r.obligacion.monto for r in self.resoluciones), 2)
+        return round(
+            sum(r.obligacion.monto for r in self.resoluciones if not r.aparte), 2
+        )
 
     @property
     def pagado(self) -> float:
@@ -249,6 +260,12 @@ def resolver_mes(
         if ajuste is not None and ajuste.decision == Decision.PAGADO:
             resoluciones[obligacion.clave] = Resolucion(
                 obligacion, 0.0, 0.0, 0.0, "Ya lo pagaste", True, ya_pagado=True
+            )
+            continue
+
+        if obligacion.aparte:
+            resoluciones[obligacion.clave] = Resolucion(
+                obligacion, 0.0, 0.0, 0.0, obligacion.aparte
             )
             continue
 

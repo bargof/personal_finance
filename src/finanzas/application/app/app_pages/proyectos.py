@@ -78,6 +78,9 @@ with lista_tab:
                 width="stretch",
                 column_config={
                     "proyecto": st.column_config.TextColumn("Proyecto", pinned=True),
+                    "por_comprar": st.column_config.NumberColumn(
+                        "Falta comprar", format="$%.2f"
+                    ),
                     "proyecto_id": None,
                     "declarado": None,
                     "notas": None,
@@ -246,6 +249,71 @@ with lista_tab:
                         icon=":material/check:",
                     )
                     st.rerun()
+
+        # ── Lo que falta comprar ─────────────────────────
+
+        rotulo("Por comprar")
+
+        cosas = servicios.deseos.listar(incluir_comprados=True, proyecto=elegido)
+        with st.container(border=True):
+            if cosas.empty:
+                st.caption(
+                    "Anota lo que necesita el proyecto y ponle fecha en **Pagos → "
+                    "El plan**."
+                )
+            for cosa in cosas.itertuples():
+                columnas = st.columns([5, 2, 2, 1], vertical_alignment="center")
+                with columnas[0]:
+                    st.markdown(f"~~{cosa.nombre}~~" if cosa.comprado else cosa.nombre)
+                    if cosa.comprado:
+                        st.caption(f"Comprado el {cosa.comprado_en:%d/%m/%Y}")
+                    elif cosa.planeado_para == cosa.planeado_para:
+                        st.caption(f"En el plan para el {cosa.planeado_para:%d/%m/%Y}")
+                with columnas[1]:
+                    st.markdown(moneda_md(float(cosa.costo), decimales=2))
+                with columnas[2]:
+                    if st.button(
+                        "Devolver" if cosa.comprado else "Ya lo compré",
+                        icon=":material/undo:" if cosa.comprado else ":material/check:",
+                        key=f"cosa_{cosa.id}",
+                    ):
+                        if cosa.comprado:
+                            servicios.deseos.devolver_a_la_lista(int(cosa.id))
+                        else:
+                            servicios.deseos.marcar_comprado(int(cosa.id))
+                        invalidar_datos()
+                        st.rerun()
+                with columnas[3]:
+                    if st.button(
+                        "",
+                        icon=":material/delete:",
+                        help=f"Quitar {cosa.nombre}",
+                        key=f"quitar_cosa_{cosa.id}",
+                    ):
+                        servicios.deseos.eliminar(int(cosa.id))
+                        invalidar_datos()
+                        st.rerun()
+
+            with st.form(f"nueva_cosa_{elegido}", clear_on_submit=True, border=False):
+                columnas = st.columns([3, 1, 1], vertical_alignment="bottom")
+                with columnas[0]:
+                    cosa_nueva = st.text_input("Qué falta", placeholder="Lámpara")
+                with columnas[1]:
+                    costo_nuevo = st.number_input(
+                        "Cuesta", min_value=0.0, step=100.0, format="%.2f"
+                    )
+                with columnas[2]:
+                    agregar = st.form_submit_button("Agregar", icon=":material/add:")
+                if agregar:
+                    try:
+                        servicios.deseos.agregar(
+                            cosa_nueva, costo_nuevo, proyecto=elegido
+                        )
+                    except ValueError as error:
+                        reportar_error(error)
+                    else:
+                        invalidar_datos()
+                        st.rerun()
 
         # ── Sus movimientos ──────────────────────────────
 

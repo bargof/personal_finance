@@ -31,7 +31,10 @@ class DeseosService:
         self._repo = repositorio or DeseosRepository()
 
     def listar(
-        self, saldo: float = 0.0, incluir_comprados: bool = False
+        self,
+        saldo: float = 0.0,
+        incluir_comprados: bool = False,
+        proyecto: str | None = "",
     ) -> pd.DataFrame:
         """
         Devuelve los deseos contrastados contra un saldo disponible.
@@ -43,13 +46,16 @@ class DeseosService:
             mucho», que es lo correcto cuando no hay con qué comprar.
         incluir_comprados : bool
             Si es True, incluye los que ya salieron de la lista.
+        proyecto : str or None
+            Las cosas por comprar de ese proyecto. Vacío, los deseos
+            sueltos; None, todo.
 
         Returns
         -------
         pandas.DataFrame
             Los deseos con `cobertura`, `faltante` y `alcance`.
         """
-        df = self._repo.listar(incluir_comprados=incluir_comprados)
+        df = self._repo.listar(incluir_comprados=incluir_comprados, proyecto=proyecto)
         if df.empty:
             return df
 
@@ -147,9 +153,10 @@ class DeseosService:
         prioridad: str = Prioridad.MEDIA,
         enlace: str = "",
         notas: str = "",
+        proyecto: str = "",
     ) -> int:
         """
-        Agrega un deseo a la lista.
+        Agrega un deseo a la lista, o algo por comprar a un proyecto.
 
         Raises
         ------
@@ -170,13 +177,14 @@ class DeseosService:
                 prioridad=Prioridad(prioridad),
                 enlace=enlace,
                 notas=notas,
+                proyecto=proyecto or "",
             )
         )
 
     def actualizar(self, deseo_id: int, **campos: object) -> None:
         """Actualiza los campos indicados de un deseo."""
-        df = self._repo.listar(incluir_comprados=True)
-        fila = df[df["id"] == deseo_id]
+        df = self._repo.listar(incluir_comprados=True, proyecto=None)
+        fila = df[df["id"] == deseo_id] if not df.empty else df
         if fila.empty:
             raise DeseoInvalidoError(f"No existe el deseo {deseo_id}.")
 
@@ -190,6 +198,7 @@ class DeseosService:
             enlace=actual["enlace"],
             notas=actual["notas"],
             comprado_en=comprado.date() if pd.notna(comprado) else None,
+            proyecto=actual["proyecto"],
         )
 
         for campo, valor in campos.items():

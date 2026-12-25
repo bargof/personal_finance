@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from finanzas.api.main import app
 from finanzas.api.rutas_movimientos import recientes
 from finanzas.api.servicios import obtener_servicios
+from finanzas.application.services.suscripciones_service import SuscripcionesService
 from finanzas.config.settings import settings
 from finanzas.data.repositories.catalogos_repository import CatalogosRepository
 from finanzas.data.seed import preparar_base
@@ -109,6 +110,8 @@ def test_sin_token_configurado_no_arranca(
         "metas",
         "deseos",
         "proyectos",
+        "listas",
+        "plan/opciones",
     ],
 )
 def test_una_base_vacia_no_rompe_nada(api: TestClient, ruta: str) -> None:
@@ -284,7 +287,7 @@ def test_marcar_y_desmarcar_un_concepto(api: TestClient) -> None:
         f"/api/plan/{MES}/gastos", json={"concepto": "Regalo", "monto": 800}
     ).json()
     renglon = _mes_en_curso(plan)["renglones"][0]
-    assert (renglon["concepto"], renglon["accion"]) == ("Regalo", "marcar")
+    assert (renglon["concepto"], renglon["accion"]) == ("Regalo", "registrar")
 
     ruta = f"/api/plan/{MES}/decision"
     marcado = api.put(ruta, json={"clave": renglon["clave"], "decision": "pagado"})
@@ -403,3 +406,153 @@ def test_metas_y_deseos(api: TestClient) -> None:
 
     assert api.delete("/api/deseos/999").status_code == 404
     assert api.post("/api/metas/999/abonos", json={"monto": 1}).status_code == 404
+
+
+def test_planear_el_super_con_vales(api: TestClient) -> None:
+    """De la lista al plan, con su fecha y su cuenta, y de vuelta a tacharla."""
+    catalogos = CatalogosRepository()
+    vales = catalogos.crear_cuenta("Vales despensa", "Vales")
+    (lista,) = api.post(
+        "/api/listas",
+        json={
+            "nombre": "Quincena",
+            "articulos": [{"nombre": "Leche", "cantidad": 2, "precio": 30}],
+        },
+    ).json()
+    assert lista["total"] == 60
+
+    opciones = api.get("/api/plan/opciones").json()
+    assert opciones["cuenta_del_super"] == vales
+    assert [c["nombre"] for c in opciones["listas"]] == ["Quincena"]
+
+    compra = {
+        "concepto": "Quincena",
+        "monto": 60,
+        "fecha": HOY.isoformat(),
+        "cuenta_id": vales,
+        "lista_id": lista["id"],
+    }
+    antes = api.get("/api/plan").json()["meses"][0]
+    mes = api.post(f"/api/plan/{MES}/gastos", json=compra).json()["meses"][0]
+    (renglon,) = [r for r in mes["renglones"] if r["concepto"] == "Quincena"]
+    assert renglon["accion"] == "registrar"
+    assert renglon["registro"]["cuenta_id"] == vales
+    assert renglon["opciones"] == []
+    assert "Súper · con Vales despensa" in renglon["detalle"]
+    assert mes["resumen"] == antes["resumen"]
+
+    posponer = {"clave": renglon["clave"], "decision": "posponer"}
+    assert api.put(f"/api/plan/{MES}/decision", json=posponer).status_code == 422
+    pagado = {"clave": renglon["clave"], "decision": "pagado"}
+    mes = api.put(f"/api/plan/{MES}/decision", json=pagado).json()["meses"][0]
+    assert mes["hechos"] == 1
+
+    (gasto,) = mes["gastos_planeados"]
+    ruta = f"/api/plan/{MES}/gastos/{gasto['id']}"
+    cambio = {"concepto": "Quincena", "monto": 75, "fecha": f"{HOY.year + 1}-01-15"}
+    assert api.put(ruta, json=cambio).status_code == 200
+    enero = api.get(f"/api/plan?anio={HOY.year + 1}").json()["meses"][0]
+    assert enero["gastos_planeados"][0]["monto"] == 75
+
+    assert api.put("/api/listas/999", json={"nombre": "X"}).status_code == 422
+    assert api.delete(f"/api/listas/{lista['id']}").json() == []
+
+
+def test_registrar_una_compra_del_plan(api: TestClient) -> None:
+    """Marcarla crea el gasto una sola vez, aunque se reintente."""
+    opciones = api.get("/api/plan/opciones").json()
+    compra = {
+        "concepto": "Silla",
+        "monto": 900,
+        "fecha": HOY.isoformat(),
+        "cuenta_id": opciones["cuenta_de_siempre"],
+    }
+    mes = api.post(f"/api/plan/{MES}/gastos", json=compra).json()["meses"][0]
+    (renglon,) = [r for r in mes["renglones"] if r["concepto"] == "Silla"]
+    assert renglon["accion"] == "registrar"
+    pedido = renglon["registro"]
+    assert pedido["categoria_id"] is None
+
+    ruta = f"/api/plan/{MES}/registro"
+    hecha = {
+        "clave": pedido["clave"],
+        "monto": 850,
+        "fecha": HOY.isoformat(),
+        "cuenta_id": pedido["cuenta_id"],
+        "categoria_id": int(
+            CatalogosRepository()
+            .listar_categorias()
+            .query("nombre == 'Compras'")
+            .iloc[0]["id"]
+        ),
+    }
+    clave = {"Idempotency-Key": "compra-de-la-silla"}
+    for _ in range(2):
+        respuesta = api.post(ruta, json=hecha, headers=clave)
+        assert respuesta.status_code == 201, respuesta.text
+    assert api.post(ruta, json=hecha).status_code == 422
+
+    mes = respuesta.json()["meses"][0]
+    (renglon,) = [r for r in mes["renglones"] if r["concepto"] == "Silla"]
+    assert (renglon["seccion"], renglon["accion"]) == ("hecho", "ninguna")
+    assert renglon["monto"] == 850
+    assert "registrado el" in renglon["detalle"]
+    assert mes["gastos_planeados"] == []
+    (movimiento,) = api.get("/api/movimientos?texto=Silla").json()["movimientos"]
+    assert movimiento["monto"] == 850
+    assert movimiento["etiquetas"] == "planeado"
+
+    quitar = {"clave": renglon["clave"], "decision": None}
+    assert api.put(f"/api/plan/{MES}/decision", json=quitar).status_code == 422
+
+
+def test_registrar_un_gasto_fijo_del_plan(api: TestClient) -> None:
+    """La renta se marca como una compra: abre su registro y queda tachada."""
+    cargo = SuscripcionesService().crear(
+        servicio="Renta",
+        costo_por_cobro=3_000.0,
+        proximo_cobro=HOY,
+        clase="Gasto fijo",
+    )
+    mes = _mes_en_curso(api.get("/api/plan").json())
+    clave = f"fijo:{cargo}:{HOY.isoformat()}"
+    (renglon,) = [r for r in mes["renglones"] if r["clave"] == clave]
+    assert renglon["accion"] == "registrar"
+    assert renglon["registro"]["clave"] == clave
+    assert "pagar" in renglon["opciones"]
+
+    hecho = {
+        "clave": renglon["clave"],
+        "monto": 3_000,
+        "fecha": HOY.isoformat(),
+        "cuenta_id": api.get("/api/plan/opciones").json()["cuenta_de_siempre"],
+        "categoria_id": 1,
+    }
+    ruta = f"/api/plan/{MES}/registro"
+    respuesta = api.post(ruta, json=hecho)
+    assert respuesta.status_code == 201, respuesta.text
+    renglones = _mes_en_curso(respuesta.json())["renglones"]
+    assert clave not in [r["clave"] for r in renglones]
+    (renglon,) = [
+        r for r in renglones if r["id"] == f"registrado:{cargo}:{HOY.isoformat()}"
+    ]
+    assert (renglon["seccion"], renglon["accion"]) == ("hecho", "ninguna")
+
+    assert api.post(ruta, json=hecho).status_code == 422
+    assert api.post(ruta, json=hecho | {"clave": "tarjeta:1"}).status_code == 422
+
+
+def test_las_cosas_de_un_proyecto(api: TestClient) -> None:
+    api.post("/api/proyectos", json={"nombre": "Mudanza", "presupuesto": 15_000})
+    cosa = {"nombre": "Lámpara", "costo": 600, "proyecto": "Mudanza"}
+    assert api.post("/api/deseos", json=cosa).json()["deseos"] == []
+
+    (proyecto,) = api.get("/api/proyectos").json()
+    assert proyecto["por_comprar"] == 600
+    assert proyecto["cosas"][0]["nombre"] == "Lámpara"
+    (opcion,) = api.get("/api/plan/opciones").json()["deseos"]
+    assert opcion["proyecto"] == "Mudanza"
+
+    comprado = api.post(f"/api/deseos/{opcion['id']}/comprado", json={})
+    assert comprado.status_code == 200
+    assert api.get("/api/proyectos").json()[0]["por_comprar"] == 0

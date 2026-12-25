@@ -83,7 +83,7 @@ struct DesgloseView: View {
                 }
                 .padding(16)
             }
-            .background(Tema.fondo)
+            .fondoDeApp()
             .navigationTitle(cifra.titulo)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Listo") { cerrar() } } }

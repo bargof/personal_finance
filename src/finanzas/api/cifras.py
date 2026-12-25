@@ -85,6 +85,7 @@ def _del_plan(plan_mes: MesDelPlan) -> Datos:
             else "",
         )
         for r in plan_mes.resoluciones
+        if not r.aparte
     ]
     renglones.append(_renglon("Vas a pagar", plan_mes.a_pagar, total=True))
     return _seccion("Con tu plan", renglones)

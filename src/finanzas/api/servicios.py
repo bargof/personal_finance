@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from finanzas.application.services.analytics_service import AnalyticsService
 from finanzas.application.services.catalogos_service import CatalogosService
+from finanzas.application.services.compras_service import ComprasService
 from finanzas.application.services.deseos_service import DeseosService
 from finanzas.application.services.metas_service import MetasService
 from finanzas.application.services.movimientos_service import MovimientosService
@@ -29,6 +30,7 @@ class Servicios:
     proyectos: ProyectosService = field(default_factory=ProyectosService)
     deseos: DeseosService = field(default_factory=DeseosService)
     pagos: PagosService = field(default_factory=PagosService)
+    compras: ComprasService = field(default_factory=ComprasService)
 
 
 @lru_cache(maxsize=1)
